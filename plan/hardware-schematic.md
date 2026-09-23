@@ -1,14 +1,25 @@
 ---
 feature: hardware-schematic
-status: in-progress
+status: delivered
 updated: 2026-09-24
 branch: feature/hardware-schematic
-commits: <base-sha>..<head-sha> # filled at delivery
+commits: 4113d60..5fb5373
 ---
 
 # Spheribot 硬件原理图与元器件选型设计
 
 ## Report
+
+**What was built** — 完成 spheribot 双板硬件原理图级设计文档 `plan/hardware-schematic.md`：主板承载 ESP32-S3-WROOM-1-N8R8 最小系统、BQ24075 电源路径（USB 边充边用 + CHG/PGOOD 状态直读）、ES8311 音频链路（模拟 MEMS 麦 + PAM8302 功放，默认静音电路）、GC9A01 圆屏、OV5640 DVP 摄像头、倾倒开关与 MAX17048 电量计；驱动子板承载 PCA9685×2（舵机 50Hz / 电机 20kHz）、DRV8833 驱动 2 个 N20、4 路舵机 5V 升压。含 16pin 板间连接器定义、无冲突全 GPIO 表（实占 27 + 空脚 1，电机/舵机/功放/LED 均不占主控脚）、位号级双板 BOM（阻容统一 0603）、整机电流预算表（协调峰值 ≤4A < OUT 4.5A）与分区布局规则。
+
+**Verification** — 数据手册抽查（`plan/refs/*.txt`）：BQ24075 取值公式与 EN/TS/TMR 接法、ES8311 全 20 脚与 0x18 地址、DRV8833 引脚/VTRIP、MT3608 4A 开关限流与 FB 公式、WROOM-1 引脚表、PAM8302A SD 低电平静音、MAX17048 VDD 测压/CELL=NC（复审后按手册 L416 修正）——PASS。陈旧模式扫描 `rg`（TBD/MOTOR_FAULT/5V_BOOST/CHG/PG|5V/3A 等）——PASS（0 命中）。独立评审两轮（`4113d60..5fb5373`）：首轮 1 关键 + 2 重大 + 若干次要，复审确认全部修复、剩余技术阻塞 0。无代码构建/测试（纯文档仓库）——N/A。S2.10 六项：1–5 PASS；第 6 项中 GC9A01/OV5640 为模组级描述、未取得模组厂手册，已在文档声明为打样采购时核对的已知边界，该项在实物核对前不关闭。
+
+**Journey log** —
+1. 引脚预算：电机+舵机直连需 ~36 脚而模组可用仅 28 → 用户拍板双 PCA9685 I2C 化，跨板信号从 PWM 改为 I2C+电源。
+2. 电流预算表暴露 500mA LDO 超流且 USB 供电结温不可接受 → 3V3 改同步降压 ≥1A（无其他可行替代，直接修订）。
+3. 首轮评审打回三处：升压输入电流按 Pout/(η·Vin) 重算（1.5A@5V→2.6A）、功放 SD 用 PNP 反相实现「开漏+默认静音」、摄像头排针升 2×8/16pin——复审全部确认修复。
+4. 引脚腾挪技巧：GC9A01 RES 改 RC+软件复位、功放静音与状态灯改挂 PCA9685 空闲通道、SCCB 并入共享 I2C——保住 GPIO43 唯一空脚与 GPIO2 的 RTC 唤醒。
+5. 电量/LED 增补否决「IO 扩展芯片做电量」（无模拟通道），改 MAX17048+PCA 空闲通道极简方案，主控 GPIO 零新增。
 
 ## [S1] Problem
 
@@ -106,7 +117,7 @@ flowchart LR
     | VBUS 入口 | TVS（PESD5V0，SOD-323）+ 上游 10µF | 口线 ESD/浪涌 |
 
   - **充电状态读取（2 个 GPIO）**：`CHG` 与 `PGOOD` 均为开漏、低有效（灌电流能力 15mA），各经 **10kΩ 0603 上拉到 3V3** 接 ESP32 GPIO——`CHG`=低 → 正在充电；`PGOOD`=低 → 输入电源有效；两脚都释放高 → 纯电池供电。电平域与 3V3 逻辑一致，无需电平转换
-- **电量检测**：**MAX17048**（I2C 燃料计，从地址 **0x36**，与 0x18/0x3C/0x40/0x41 无冲突）——`CELL` ← BAT 网络（电池正极），GND 共地，电源就近 0.1µF+1µF；ModelGauge 输出电压与百分比，**不占任何 GPIO**（普通 IO 扩展芯片无模拟通道，做不了电量）；与 CHG/PGOOD 互补：GPIO 答「是否在充」，MAX17048 答「还剩多少」。详细阻容 T6 拉手册回填，入主板 BOM
+- **电量检测**：**MAX17048**（I2C 燃料计，从地址 **0x36**，与 0x18/0x3C/0x40/0x41 无冲突；已按手册核实）——`VDD` ← BAT 网络（电池正极，**17048 测压输入即 VDD**）+ 就近 **0.1µF** 去耦；`CELL` 对 17048 **内部未连（NC，悬空）**；`GND` 共地；`QSTRT` 接地；`ALRT` 预留（开漏报警，可选接 GPIO43 空脚或悬空、固件轮询 SOC）；ModelGauge 报电压与百分比，**不占任何 GPIO**（普通 IO 扩展芯片无模拟通道，做不了电量）；与 CHG/PGOOD 互补：GPIO 答「是否在充」，MAX17048 答「还剩多少」。入主板 BOM（U8）
 - **电源树**：
   - `SYS` → 板间连接器 → `VSYS` → 驱动子板（电机 + 5V 升压 + 子板 3V3 LDO）；**子板升压 5V 经 `5V_OUT` 回主板** 供 PAM8302；USB 模式大负载时 DPPM 自动让电流、必要时电池补电（`IOUT` 绝对最大 4.5A，协调峰值 ≤4A，见预算表）
   - `SYS` → **3V3 同步降压 ≥1A**（不采用 LDO：3V3 峰值 ~700mA 超 500mA 额定，且 USB 供电时结温不可接受；候选 SY8089 / ME3116 类 SOT-23-5，T6 核对数据手册后定稿，电感与反馈按候选型号数据手册取值）→ 主板 3V3 负载（S3、ES8311、GC9A01、OV5640、I2C 上拉、倾倒开关上拉）
@@ -313,11 +324,10 @@ flowchart LR
 | U4 | ES8311 | QFN-20 | 1 | 音频 Codec（S2.4） |
 | U5 | PAM8302A | MSOP-8 | 1 | 喇叭功放（S2.4） |
 | U6 | SPH0414LU4H-1 | LGA | 1 | 模拟 MEMS 麦（S2.4） |
-| U8 | MAX17048 | TDFN-8 | 1 | I2C 燃料计 0x36，电量检测（S2.2，不占 GPIO） |
+| U8 | MAX17048 | TDFN-8 | 1 | I2C 燃料计 0x36；VDD←BAT+0.1µF、CELL=NC、QSTRT→GND（S2.2，不占 GPIO） |
 | J1 | USB-C 16pin 沉板（USB2.0） | SMD | 1 | 供电+数据，CC 双 5.1k 下拉 |
 | U7 | USBLC6-2SC6 | SOT-23-6 | 1 | D+/D− ESD（S2.3） |
 | D1 | PESD5V0 | SOD-323 | 1 | VBUS TVS（S2.2） |
-| D3/D4 | P6KE6V8 | SMA | 2 | 电机端子 TVS（预留位，可选焊，S2.6） |
 | J2 | 电池座 JST-PH 2.0mm 2pin | — | 1 | 1S 电池（S2.2） |
 | J3 | 排针 2×8 2.54mm | THT | 1 | 板间连接器（S2.6 序） |
 | J4 | GC9A01 模组排母 1×8 2.54 | THT | 1 | 圆屏（S2.5） |
@@ -365,6 +375,7 @@ flowchart LR
 | U14 | 升压 IC：开关 ≥3A（MT3608 贴线用，不足则 XL6009/SX1381 类，T6 手册定稿） | SOT-23-6/SOP | 1 | 5V 舵机电源（S2.6） |
 | L1 | 6.8µH，Isat ≥3A，低 DCR | 4×4mm 级 | 1 | 升压电感（S2.6 拓扑） |
 | D2 | SS34（3A/40V 肖特基） | SMA | 1 | 升压整流 |
+| D3/D4 | P6KE6V8 | SMA | 2 | 电机端子 TVS（预留位，可选焊，S2.6） |
 | R30/R31 | 73.2k / 10k，1% | 0603 | 1+1 | FB 分压→4.99V（S2.6） |
 | R32/R33 | 0.15Ω 1% ≥0.5W | 1206 | 2 | AISEN/BISEN 限流 1.3A/桥（S2.6） |
 | R34–R41 | 10kΩ | 0603 | 8 | 舵机×4 + 电机输入×4 开漏上拉（S2.6） |
@@ -417,11 +428,11 @@ flowchart LR
 
 ## Tasks
 
-- [ ] T1: 系统架构与板间接口定稿 — acceptance: S2.1 含系统框图与板间连接器信号表，电源轨与全部跨板信号无遗漏 (covers: S2.1)
-- [ ] T2: 电源架构连线级设计 — acceptance: S2.2 含 BQ24075 外围电阻电容取值、CHG/PGOOD 检测电路、完整电源树与电流预算表 (covers: S2.2; depends: T1)
-- [ ] T3: 主板核心与外设连线级设计 — acceptance: S2.3–S2.5 含最小系统、ES8311 音频、GC9A01、OV5640 各自的引脚级连线描述与去耦清单 (covers: S2.3, S2.4, S2.5; depends: T2)
-- [ ] T4: 驱动子板连线级设计 — acceptance: S2.6 含 DRV8833 接法、舵机 5V 升压与 4 路输出座、板间连接器完整引脚定义 (covers: S2.6; depends: T2)
-- [ ] T5: ESP32-S3 全引脚分配表 — acceptance: S2.7 给出无冲突完整 GPIO 表，跨板信号与 S2.1/S2.6 一致 (covers: S2.7; depends: T3, T4)
-- [ ] T6: BOM 与 PCB 布局要点 — acceptance: S2.8/S2.9 给出完整 BOM（位号/型号/封装/数量/理由）与分区布局、接地、走线规则 (covers: S2.8, S2.9; depends: T5)
-- [ ] T7: 文档级设计自检 — acceptance: 按 S2.10 六项清单逐项核对，结果写入 Report (covers: S2.10; depends: T6, T8)
-- [ ] T8: 电量与状态灯增补 — acceptance: S2.1/S2.2/S2.3/S2.6 含 MAX17048 与 LED1 全链路（I2C 0x36、连接器 pin14、BOM 行），S2.7 主控 GPIO 表零新增 (covers: S2.1, S2.2, S2.3, S2.6; depends: T6)
+- [x] T1: 系统架构与板间接口定稿 — acceptance: S2.1 含系统框图与板间连接器信号表，电源轨与全部跨板信号无遗漏 (covers: S2.1)
+- [x] T2: 电源架构连线级设计 — acceptance: S2.2 含 BQ24075 外围电阻电容取值、CHG/PGOOD 检测电路、完整电源树与电流预算表 (covers: S2.2; depends: T1)
+- [x] T3: 主板核心与外设连线级设计 — acceptance: S2.3–S2.5 含最小系统、ES8311 音频、GC9A01、OV5640 各自的引脚级连线描述与去耦清单 (covers: S2.3, S2.4, S2.5; depends: T2)
+- [x] T4: 驱动子板连线级设计 — acceptance: S2.6 含 DRV8833 接法、舵机 5V 升压与 4 路输出座、板间连接器完整引脚定义 (covers: S2.6; depends: T2)
+- [x] T5: ESP32-S3 全引脚分配表 — acceptance: S2.7 给出无冲突完整 GPIO 表，跨板信号与 S2.1/S2.6 一致 (covers: S2.7; depends: T3, T4)
+- [x] T6: BOM 与 PCB 布局要点 — acceptance: S2.8/S2.9 给出完整 BOM（位号/型号/封装/数量/理由）与分区布局、接地、走线规则 (covers: S2.8, S2.9; depends: T5)
+- [x] T7: 文档级设计自检 — acceptance: 按 S2.10 六项清单逐项核对，结果写入 Report (covers: S2.10; depends: T6, T8)
+- [x] T8: 电量与状态灯增补 — acceptance: S2.1/S2.2/S2.3/S2.6 含 MAX17048 与 LED1 全链路（I2C 0x36、连接器 pin14、BOM 行），S2.7 主控 GPIO 表零新增 (covers: S2.1, S2.2, S2.3, S2.6; depends: T6)
