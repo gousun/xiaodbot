@@ -1,25 +1,25 @@
 ---
 feature: hardware-schematic
-status: in-progress
+status: delivered
 updated: 2026-09-23
 branch: feature/hardware-schematic
-commits: 4113d60..5fb5373
+commits: 4113d60..d37b912
 ---
 
 # Spheribot 硬件原理图与元器件选型设计
 
 ## Report
 
-**What was built** — 完成 spheribot 双板硬件原理图级设计文档 `plan/hardware-schematic.md`：主板承载 ESP32-S3-WROOM-1-N8R8 最小系统、BQ24075 电源路径（USB 边充边用 + CHG/PGOOD 状态直读）、ES8311 音频链路（模拟 MEMS 麦 + PAM8302 功放，默认静音电路）、GC9A01 圆屏、OV5640 DVP 摄像头、倾倒开关与 MAX17048 电量计；驱动子板承载 PCA9685×2（舵机 50Hz / 电机 20kHz）、DRV8833 驱动 2 个 N20、4 路舵机 5V 升压。含 16pin 板间连接器定义、无冲突全 GPIO 表（实占 27 + 空脚 1，电机/舵机/功放/LED 均不占主控脚）、位号级双板 BOM（阻容统一 0603）、整机电流预算表（协调峰值 ≤4A < OUT 4.5A）与分区布局规则。
+**What was built** — spheribot 双板硬件设计闭环交付。(1) 本设计文档 `plan/hardware-schematic.md` 完成 T1–T9：BQ24075 电源路径（边充边用 + CHG/PGOOD 直读）、TPS562201 降压、ES8311 音频（驻极体麦 + PAM8302A/PNP 默认静音）、GC9A01、OV5640（16pin）、双 PCA9685 + DRV8833 驱动 2×N20 + 4 舵机、MAX17048 电量、倾倒开关与状态灯；引脚按模组物理边分区优化（I2S+I2C 集中右缘 pin31–37、SPI/DVP 同缘、spare=GPIO48）；全部关键器件引脚号经官方手册（plan/refs）或 KiCad 官方符号库核实定稿。(2) 产出 `kicad/` 两个 **KiCad 8** 原理图工程（主板 77 器件/72 网络、子板 48 器件/34 网络），由 `tools/kicad/` 网表生成器导出，配套 `validate.py` 与每板 `netlist_report.txt`。
 
-**Verification** — 数据手册抽查（`plan/refs/*.txt`）：BQ24075 取值公式与 EN/TS/TMR 接法、ES8311 全 20 脚与 0x18 地址、DRV8833 引脚/VTRIP、MT3608 4A 开关限流与 FB 公式、WROOM-1 引脚表、PAM8302A SD 低电平静音、MAX17048 VDD 测压/CELL=NC（复审后按手册 L416 修正）——PASS。陈旧模式扫描 `rg`（TBD/MOTOR_FAULT/5V_BOOST/CHG/PG|5V/3A 等）——PASS（0 命中）。独立评审两轮（`4113d60..5fb5373`）：首轮 1 关键 + 2 重大 + 若干次要，复审确认全部修复、剩余技术阻塞 0。无代码构建/测试（纯文档仓库）——N/A。S2.10 六项：1–5 PASS；第 6 项中 GC9A01/OV5640 为模组级描述、未取得模组厂手册，已在文档声明为打样采购时核对的已知边界，该项在实物核对前不关闭。
+**Verification** — 独立评审两轮：修复链 `4113d60..5fb5373` 首轮 1 关键 + 2 重大全部修复；夜间全量终审（`d37b912`）判定 **READY TO FINALIZE**，仅 3 处 minor（已并入本次定稿：分压改手册原例 33.2k/10k、Report 措辞、历史空脚叙述）。数据手册抽查 PASS（BQ24075/ES8311/DRV8833/MT3608/TPS562201/AP2112/MAX17048/WROOM-1；PAM8302A 与 PCA9685 以 KiCad 官方 .lib 互证，PCA9685 无 RES/无 V+ 经 28 脚计数自洽）。`rg` 陈旧模式扫描 PASS。KiCad 校验 PASS：S 表达式平衡、wire=label（282/282、160/160）、J3↔J20 十六针一致、关键网抽查全中。S2.10 六项：1–5 PASS；第 6 项已知边界 = GC9A01/OV5640/USB-C/排针线序按实物丝印核对（打样前，不关闭）。
 
 **Journey log** —
-1. 引脚预算：电机+舵机直连需 ~36 脚而模组可用仅 28 → 用户拍板双 PCA9685 I2C 化，跨板信号从 PWM 改为 I2C+电源。
-2. 电流预算表暴露 500mA LDO 超流且 USB 供电结温不可接受 → 3V3 改同步降压 ≥1A（无其他可行替代，直接修订）。
-3. 首轮评审打回三处：升压输入电流按 Pout/(η·Vin) 重算（1.5A@5V→2.6A）、功放 SD 用 PNP 反相实现「开漏+默认静音」、摄像头排针升 2×8/16pin——复审全部确认修复。
-4. 引脚腾挪技巧：GC9A01 RES 改 RC+软件复位、功放静音与状态灯改挂 PCA9685 空闲通道、SCCB 并入共享 I2C——保住 GPIO43 唯一空脚与 GPIO2 的 RTC 唤醒。
-5. 电量/LED 增补否决「IO 扩展芯片做电量」（无模拟通道），改 MAX17048+PCA 空闲通道极简方案，主控 GPIO 零新增。
+1. 引脚预算：电机+舵机直连需 ~36 脚 vs 可用 28 → 用户拍板双 PCA9685 I2C 化，跨板信号改为 I2C+电源。
+2. 电流预算表暴露 500mA LDO 超流且 USB 供电结温不可接受 → 3V3 改同步降压，终稿 TPS562201（2A）。
+3. 首轮评审三处阻塞一次修完：升压输入电流按 Pout/(η·Vin) 重算（2.6A）、功放 SD 用 PNP 反相实现「开漏+默认静音」、摄像头排针升 2×8/16pin。
+4. 腾脚组合拳：屏 RES 改 RC、SCCB 并共享 I2C、功放/状态灯挂 PCA9685 空闲通道 → spare=GPIO48；电量走 MAX17048（普通 IO 扩展无模拟通道，用户选极简版不加扩展芯片）。
+5. 终审前手册定稿：SPH0414 全网拉取失败→换 2 线驻极体；PCA9685 记忆中的 RES/V+ 被 KiCad 官方库证伪；KiCad 格式按官方 demo 反推（坐标 Y 不翻转、左脚 angle0）生成 v8 工程，validate 全绿，产出 `kicad/`。
 
 ## [S1] Problem
 
@@ -122,7 +122,7 @@ flowchart LR
 - **电量检测**：**MAX17048**（I2C 燃料计，从地址 **0x36**，与 0x18/0x3C/0x40/0x41 无冲突；已按手册核实）——`VDD` ← BAT 网络（电池正极，**17048 测压输入即 VDD**）+ 就近 **0.1µF** 去耦；`CELL` 对 17048 **内部未连（NC，悬空）**；`GND` 共地；`QSTRT` 接地；`ALRT` 预留（开漏报警，可选接 GPIO48 空脚或悬空、固件轮询 SOC）；ModelGauge 报电压与百分比，**不占任何 GPIO**（普通 IO 扩展芯片无模拟通道，做不了电量）；与 CHG/PGOOD 互补：GPIO 答「是否在充」，MAX17048 答「还剩多少」。入主板 BOM（U8）
 - **电源树**：
   - `SYS` → 板间连接器 → `VSYS` → 驱动子板（电机 + 5V 升压 + 子板 3V3 LDO）；**子板升压 5V 经 `5V_OUT` 回主板** 供 PAM8302；USB 模式大负载时 DPPM 自动让电流、必要时电池补电（`IOUT` 绝对最大 4.5A，协调峰值 ≤4A，见预算表）
-  - `SYS` → **3V3 同步降压：TPS562201（定稿）**——SOT-23-6：**1 GND / 2 SW / 3 VIN / 4 VFB / 5 EN / 6 VBST**；`VIN←SYS` + 10µF、`EN←VIN` 常开、`VBST` 经 **100nF** 接 `SW`、`VFB` 分压 **R53=10.2k（上）/ R54=3.09k（下）→ 0.768×(1+10.2/3.09)=3.30V**（手册示例值）、`SW→L2 2.2µH(≥3A)→3V3` + 输出 22µF；2A 能力覆盖 3V3 峰值 ~700mA → 主板 3V3 负载（S3、ES8311、GC9A01、OV5640、I2C 上拉、倾倒开关上拉）
+  - `SYS` → **3V3 同步降压：TPS562201（定稿）**——SOT-23-6：**1 GND / 2 SW / 3 VIN / 4 VFB / 5 EN / 6 VBST**；`VIN←SYS` + 10µF、`EN←VIN` 常开、`VBST` 经 **100nF** 接 `SW`、`VFB` 分压 **R53=33.2k（上）/ R54=10k（下）→ 0.768×(1+33.2/10)=3.32V**（手册 Table 7-2 的 3.3V 示例值）、`SW→L2 2.2µH(≥3A)→3V3` + 输出 22µF；2A 能力覆盖 3V3 峰值 ~700mA → 主板 3V3 负载（S3、ES8311、GC9A01、OV5640、I2C 上拉、倾倒开关上拉）
   - 驱动子板内：`VSYS` → 本地 **AP2112K-3.3 LDO**（1 VIN / 2 GND / 3 EN / 4 NC / 5 VOUT，EN 接 VIN 常开；供 PCA9685×2 + DRV8833 逻辑，与主板隔离）与 **5V 升压**（持续 ≥1.0A / 峰值 ≥1.5A，包线见 S2.6）；2 个 N20 经 DRV8833 直接吃 VSYS
 - **整机电流预算表**（电池侧 / 各轨，典型=正常使用，峰值=最坏同时性）：
 
@@ -379,7 +379,7 @@ flowchart LR
 | U11/U12 | PCA9685 | TSSOP-28 | 2 | U_SV=0x40@50Hz 舵机；U_MOT=0x41@20kHz 电机 |
 | U13 | AP2112K-3.3（1VIN/2GND/3EN/4NC/5VOUT） | SOT-23-5 | 1 | 子板本地 3V3（S2.6） |
 | L2 | 2.2µH，Isat ≥3A | 4×4mm 级 | 1 | 主降压电感（S2.2 TPS562201） |
-| R53/R54 | 10.2k / 3.09k，1% | 0603 | 1+1 | VFB 分压→3.30V（手册示例值，S2.2） |
+| R53/R54 | 33.2k / 10k，1% | 0603 | 1+1 | VFB 分压→3.32V（TPS562201 手册 3.3V 示例，S2.2） |
 | C_BST | 100nF | 0603 | 1 | VBST→SW 自举（S2.2） |
 | U14 | 升压 IC：开关 ≥3A（MT3608 贴线用，不足则 XL6009/SX1381 类，T6 手册定稿） | SOT-23-6/SOP | 1 | 5V 舵机电源（S2.6） |
 | L1 | 6.8µH，Isat ≥3A，低 DCR | 4×4mm 级 | 1 | 升压电感（S2.6 拓扑） |
@@ -430,7 +430,7 @@ flowchart LR
 
 ## [S3] Out of Scope
 
-- KiCad / 其他 EDA 工程文件（后续独立任务，以本文档为输入）
+- ~~KiCad / 其他 EDA 工程文件~~ **已产出**：`kicad/` 两个 KiCad 8 工程（见 kicad/README.md）；本轮仍不含 PCB 布局、打样与贴片
 - 机械结构：底盘、轮子、机械手、外壳、摄像头/屏的固定件
 - 固件实现、唤醒词模型训练、云端 ASR/TTS/LLM 服务
 - 实际 PCB 打样、贴片、bring-up 测试
