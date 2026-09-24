@@ -1,0 +1,110 @@
+{
+ "success": true,
+ "result": {
+  "ok": 0,
+  "err": 40,
+  "fails": [
+   {
+    "ref": "J1",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "3",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "4",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "5",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "6",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "7",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "8",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "9",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "10",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "11",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "13",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "12",
+    "e": "label null"
+   },
+   {
+    "ref": "J1",
+    "pin": "14",
+    "e": "label null"
+   },
+   {
+    "ref": "R16",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "R16",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "R17",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "R17",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "U7",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "U7",
+    "pin": "2",
+    "e": "label null"
+   }
+  ]
+ },
+ "windowId": "dd9751d1-f3e3-4319-b4f9-9380de92a94c"
+}

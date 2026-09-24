@@ -1,0 +1,239 @@
+{
+ "success": true,
+ "result": {
+  "C25803": [
+   {
+    "name": "0603WAF1003T5E",
+    "uuid": "40ff282b3d594c33b798d1707d8406cb",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "R0603"
+   }
+  ],
+  "WAF22R0": [],
+  "0603WAF220JT5E": [
+   {
+    "name": "0603WAF220JT5E",
+    "uuid": "dc350a4449fc446cb76492694e54aa4c",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "R0603"
+   },
+   {
+    "name": "0603WAF220JT5E_1",
+    "uuid": "3e40bdb806924055bf78cd114c0bae25",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "R0603"
+   }
+  ],
+  "0603WAF20R0T5E": [],
+  "0603WAF24R0T5E": [],
+  "R150": [
+   {
+    "name": "R1500H098B-T1-FE",
+    "uuid": "17f0336f368e4e2b9fa563a18fd07c36",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "SOT-89-5_L4.5-W2.5-P1.50-LS4.5-BR"
+   },
+   {
+    "name": "R1500",
+    "uuid": "3660f501acce4a38ad1d3aa7ffd2ebe2",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "DO-41_BD2.4-L4.7-P8.70-D0.9-FD"
+   },
+   {
+    "name": "R1500H036B-T1-FE",
+    "uuid": "57eb99edf065426889b9e1522ca2efca",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "SOT-89-5_L4.5-W2.5-P1.50-LS4.5-TL"
+   },
+   {
+    "name": "R1500H110B-T1-FE",
+    "uuid": "3d8d6305a5ee4dc4a78013d2aef02e4d",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "SOT-89-5_L4.5-W2.5-P1.50-LS4.5-TL"
+   }
+  ],
+  "1206W4FR150JT5E": [],
+  "CSRN1206": [],
+  "LR1206-R150": [],
+  "0.2R 1206": [
+   {
+    "name": "1206W4F220JT5E",
+    "uuid": "7625bd8864564d948decc7a09a64f0df",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "R1206"
+   },
+   {
+    "name": "1206W4F4701T5E",
+    "uuid": "a0743fdc61be4f2c8dc40b5257f3e1b6",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "R1206"
+   },
+   {
+    "name": "CL31A476MPHNNNE",
+    "uuid": "5ba2c29884d34abf94f7673e638ea610",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "C1206"
+   },
+   {
+    "name": "CL31A226KAHNNNE",
+    "uuid": "0de9d28bbcd34ca3bf2a4d78faaa50bb",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "C1206"
+   }
+  ],
+  "1206W4FR200": [],
+  "Header1X3": [],
+  "Header1X2": [
+   {
+    "name": "Header1X2",
+    "uuid": "eee0656782004fc08427c536acfdee2b",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "CONN-SMD_2P-P1.25-2"
+   }
+  ],
+  "PH2.0-3P": [
+   {
+    "name": "PH2.0-3P",
+    "uuid": "b4e0453afe2e43b399f9f9f28edde2c6",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "CONN-TH_3P-P2.00_HX20007-3A"
+   },
+   {
+    "name": "PH2.0-3P_C9900005756",
+    "uuid": "acb6d05e7fc2475db098cfb2ee87188c",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "CONN-SMD_3P-P2.00_HDGC_HDGC2001WR-S-3P"
+   },
+   {
+    "name": "PH2.0-3P_green",
+    "uuid": "0eb92fe84df944aaaf87e5eb2267bd26",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "CONN-TH_3P-P2.00_BX-PH2.0-3PZZ"
+   },
+   {
+    "name": "JME20F03-H650001A-B",
+    "uuid": "8f8f287a62f94b429774567b1abb7058",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "CONN-TH_JME20F03-H650001A-B"
+   }
+  ],
+  "PH2.0-8P": [
+   {
+    "name": "JXT-PH2.0-8PWZ-P11",
+    "uuid": "102145be427f4e528aff39153ccf6cdd",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "CONN-TH_8P-P2.00_BX-PH2.0-8PWZ"
+   },
+   {
+    "name": "WAFER-PH2.0-8PWT-W1-P",
+    "uuid": "d798a324f1c545c7a83f8c9584d34b42",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "CONN-SMD_8P-P2.00_WAFER-PH2.0-8PWT-W1-P"
+   },
+   {
+    "name": "WAFER-PH2.0-8PWZ-Y62",
+    "uuid": "a34981e125e646839b21e513d30f8550",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "CONN-TH_WAFER-PH2.0-8PWZ-Y62"
+   },
+   {
+    "name": "WAFER-PH2.0-8PZZ",
+    "uuid": "a9d99368b30a4910a1bf84aaabd16526",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "CONN-TH_8P-P2.00_HDGC2001WV-8P"
+   }
+  ],
+  "1X8 2.54": [
+   {
+    "name": "LTV-817S-TA1-C",
+    "uuid": "94b92fd4314c44a989f28fa11fba3d03",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "OPTO-SMD-4_L4.6-W6.5-P2.54-LS10.3-BL"
+   },
+   {
+    "name": "排母HDR1X8-2.54",
+    "uuid": "c1faec602a6c46428947240c5bf805f9",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "HDR-TH_8P-P2.54-V-F"
+   },
+   {
+    "name": "2EDGRC-5.08-16P",
+    "uuid": "68ecefae055d455b980dd13df8a53ac4",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "CONN-TH_16P-P5.08_2EDGRC-5.08-16P"
+   },
+   {
+    "name": "2.54-1*8P/30mm(3+24+3)",
+    "uuid": "38c85eece41a4c06830fa03d4b9eae8a",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "HDR-TH_8P-P2.54-V-M-4"
+   }
+  ],
+  "XH2.0MM-2P": [],
+  "SWPA3015S2R2": [
+   {
+    "name": "SWPA3015S2R2NT",
+    "uuid": "593fe567a8f24bac962c901c2f7d4c50",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "IND-SMD_L3.0-W3.0"
+   },
+   {
+    "name": "SWPA3015S2R2MT",
+    "uuid": "13dab2f7c4764e8fa55670206e261dca",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "IND-SMD_L3.0-W3.0"
+   }
+  ],
+  "SWPA3015S6R8": [
+   {
+    "name": "SWPA3015S6R8MT",
+    "uuid": "0be955ce93a74c1caaf69f4f9e943f7c",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "IND-SMD_L3.0-W3.0_SWPA3010S"
+   }
+  ],
+  "CKST0502": [
+   {
+    "name": "功率电感(贴片),CKST0502-10uH/M,10uH,±20%,3A,封装5.7mm*5.1mm*2.0mm,岑科,RoHS",
+    "uuid": "70064afff7a24b0ca09f576b54ed848e",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "IND-SMD_L5.7-W5.1"
+   }
+  ],
+  "SPM4015": [
+   {
+    "name": "SPM4015T-4R7M-CA",
+    "uuid": "4924ad43a9b4482daae9759b61351095",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "IND-SMD_L4.4-W4.1_SPM4012T-2R2M-CA"
+   },
+   {
+    "name": "SPM4015T-1R0M-LR",
+    "uuid": "13db20bbf4fb43c38a1f4aafd81d0d40",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "IND-SMD_L4.4-W4.1"
+   },
+   {
+    "name": "SPM4015T-R47M-CA02",
+    "uuid": "f07c4924f7f14b00a7dd7ceeed2f2a4f",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "IND-SMD_L4.4-W4.1_SPM4012T-2R2M-CA"
+   },
+   {
+    "name": "SPM4015T-2R2M-CA02",
+    "uuid": "ab817c21755f4cb187180e7946409c86",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "IND-SMD_L4.4-W4.1_SPM4012T-2R2M-CA"
+   }
+  ],
+  "SWPA3015S100MT": [
+   {
+    "name": "SWPA3015S100MT",
+    "uuid": "18226164480c412cb9bc7d3a586d0405",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "fp": "IND-SMD_L3.0-W3.0_SWPA3010S"
+   }
+  ]
+ },
+ "windowId": "dd9751d1-f3e3-4319-b4f9-9380de92a94c"
+}

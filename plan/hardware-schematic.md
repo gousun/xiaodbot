@@ -42,7 +42,7 @@ AI 桌面陪伴机器人（spheribot）需要在打样前完成整机硬件方�
 |---|---|---|
 | 交付物格式 | Markdown 设计文档 | 产出本文档 + 内嵌 mermaid/SVG 框图；KiCad 转换为后续独立任务 |
 | 板卡架构 | 主板 + 驱动子板 | 主板承载核心数字/模拟部分，大电流电机舵机部分独立子板，排线连接 |
-| AI 架构 | 混合：本地唤醒 + 云端对话 | ESP32-S3 选 N8R8（8MB Flash / 8MB PSRAM）；本地只跑唤醒词，ASR/TTS/LLM 走 WiFi 云端 |
+| AI 架构 | 混合：本地唤醒 + 云端对话 | ESP32-S3 选 N16R8（16MB Flash / 8MB PSRAM）；本地只跑唤醒词，ASR/TTS/LLM 走 WiFi 云端 |
 | 电源方案 | 1S 锂电池 + BQ24075 | 独立电源路径：USB 插入时系统走 SYS 输出、同时给电池充电；`CHG`/`PGOOD` 状态脚接 ESP32 GPIO；3V3 主降压为同步降压 ≥1A（预算表修正，见 S2.2） |
 | 阻容封装 | 全部电阻电容统一 **0603** | 含去耦、上拉、ISET/ILIM 设定电阻、RC 滤波等；电解/钽等非贴片阻容除外，见 S2.8 |
 | 执行器 PWM | 驱动子板 **PCA9685×2**（共享 I2C） | ESP32-S3-WROOM-1 可用外设 GPIO 仅约 28 个，电机 4 + 舵机 4 直连装不下；一颗出 50Hz 舵机信号，一颗出 ~20kHz 电机信号，跨板只走 I2C + 电源 |
@@ -66,7 +66,7 @@ flowchart LR
     BAT[1S 锂电池] <--> PWR
     PWR --> V3[3V3 降压]
     PWR --> VSYS[SYS 电源轨]
-    MCU[ESP32-S3-WROOM-1 N8R8]
+    MCU[ESP32-S3-WROOM-1 N16R8]
     V3 --> MCU
     MCU <--> AUD[ES8311 + MIC + 功放]
     MCU <--> DISP[GC9A01 1.28寸圆屏 SPI]
@@ -146,7 +146,7 @@ flowchart LR
 
 ### [S2.3] 主板：ESP32-S3 最小系统与 USB
 
-- **模组**：ESP32-S3-WROOM-1-**N8R8**（8MB Flash + 8MB Octal PSRAM），满足唤醒词模型与音频缓冲
+- **模组**：ESP32-S3-WROOM-1-**N16R8**（16MB Flash + 8MB Octal PSRAM），满足唤醒词模型与音频缓冲
 - **供电**：`3V3`（模组 pin 2）紧贴 10µF 0805 + 0.1µF 0603；`EPAD`/GND 多过孔接地平面
 - **复位与使能**：`EN`（pin 3）经 10kΩ 上拉 3V3 + 1µF 到 GND（RC 上电复位，手册注明不可悬空），并联复位轻触按键到 GND
 - **Boot 下载**：`GPIO0`（pin 27）10kΩ 上拉 3V3 + 轻触按键到 GND；量产固件走 USB 下载，按键仅调试用
@@ -271,7 +271,7 @@ flowchart LR
 
 ### [S2.7] 引脚分配（跨模块契约）
 
-**占用规则（按 ESP32-S3-WROOM-1 v1.8 手册核实）**：USB=19/20；Octal PSRAM=35/36/37（N8R8 不可用）；GPIO26–34 未引出；GPIO0=Boot 键；GPIO45/46 不接外部电路；GPIO3 仅接外部电平已知的输入；可用外设脚共 28 个，实占 27 + 空脚 1。
+**占用规则（按 ESP32-S3-WROOM-1 v1.8 手册核实）**：USB=19/20；Octal PSRAM=35/36/37（N16R8 不可用）；GPIO26–34 未引出；GPIO0=Boot 键；GPIO45/46 不接外部电路；GPIO3 仅接外部电平已知的输入；可用外设脚共 28 个，实占 27 + 空脚 1。
 
 | GPIO | 方向 | 网络名 | 所属模块 | 备注 |
 |---|---|---|---|---|
@@ -323,7 +323,7 @@ flowchart LR
 
 | 位号 | 型号/值 | 封装 | 数量 | 功能/去向 |
 |---|---|---|---|---|
-| U1 | ESP32-S3-WROOM-1-N8R8 | 模组 | 1 | 主控（S2.3） |
+| U1 | ESP32-S3-WROOM-1-N16R8 | 模组 | 1 | 主控（S2.3） |
 | U2 | BQ24075RGY | QFN-16 | 1 | 充电/电源路径（S2.2） |
 | U3 | TPS562201DDCR（定稿，1GND/2SW/3VIN/4VFB/5EN/6VBST） | SOT-23-6 | 1 | SYS→3V3 主降压 2A（S2.2） |
 | U4 | ES8311 | QFN-20 | 1 | 音频 Codec（S2.4） |

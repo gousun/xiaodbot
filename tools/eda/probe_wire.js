@@ -1,0 +1,12 @@
+const out = {};
+const far = await eda.sch_PrimitiveWire.create([3500, 3500, 3500, 3520], 'FAR_TEST');
+out.far = far ? { net: far.getState_Net(), line: far.getState_Line() } : 'null';
+const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId('PLACEHOLDER_U11');
+out.pinProbe = String(pins && pins.length);
+const pinwire = await eda.sch_PrimitiveWire.create([140, 1580, 150, 1580], 'PIN_TEST');
+out.pinwire = pinwire ? { net: pinwire.getState_Net(), line: pinwire.getState_Line() } : 'null';
+out.getAllLen = (await eda.sch_PrimitiveWire.getAll() || []).length;
+out.getAllIdsLen = (await eda.sch_PrimitiveWire.getAllPrimitiveId() || []).length;
+if (far) await eda.sch_PrimitiveWire.delete(far.getState_PrimitiveId());
+if (pinwire) await eda.sch_PrimitiveWire.delete(pinwire.getState_PrimitiveId());
+return out;

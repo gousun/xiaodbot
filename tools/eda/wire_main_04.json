@@ -1,0 +1,110 @@
+{
+ "success": true,
+ "result": {
+  "ok": 0,
+  "err": 40,
+  "fails": [
+   {
+    "ref": "C15",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "C16",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "C16",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "C17",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "C17",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "MK1",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "MK1",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "R52",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "R52",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "C18",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "C18",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "C19",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "C19",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "C20",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "C20",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "C21",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "C21",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "C22",
+    "pin": "1",
+    "e": "label null"
+   },
+   {
+    "ref": "C22",
+    "pin": "2",
+    "e": "label null"
+   },
+   {
+    "ref": "C23",
+    "pin": "1",
+    "e": "label null"
+   }
+  ]
+ },
+ "windowId": "dd9751d1-f3e3-4319-b4f9-9380de92a94c"
+}

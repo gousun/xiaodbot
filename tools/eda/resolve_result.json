@@ -1,0 +1,1131 @@
+{
+ "success": true,
+ "result": {
+  "9745": [
+   {
+    "name": "BOM9745CP4.5-V403D",
+    "uuid": "9c68efeb94bb4c5f9b5339c08942c5e3",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "BOM9745CP4.5-V403D",
+    "fp": "MIC-TH_BD9.7-P2.54_BOM9745CP4.5-V403D",
+    "desc": "指向性:全指向;输出阻抗:1.5kΩ;信噪比:68dB;灵敏度:-40dB;"
+   },
+   {
+    "name": "2137614-2_C5197451",
+    "uuid": "fa7307a2e6284d94966a2f4c5a447e62",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "2137614-2_C5197451",
+    "fp": "CONN-TH_2137614-2_C5197451",
+    "desc": "插针结构:2x16P;间距:2.54mm;安装方式:直插;总PIN数:32P;排数:2;每排PIN数:16;行距:2.5"
+   },
+   {
+    "name": "BL-MP9745P-38DB",
+    "uuid": "42b35dd9c925440e8ee15ed0170cb8ed",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "BL-MP9745P-38DB",
+    "fp": "MIC-TH_BD9.7-P2.54-D0.8-L-FD",
+    "desc": ""
+   }
+  ],
+  "ESP32-S3-WROOM-1": [
+   {
+    "name": "ESP32-S3-WROOM-1",
+    "uuid": "ebc5227ec05f4bcbbb5581e49a5f7cc6",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "ESP32-S3-WROOM-1",
+    "fp": "WIRELM-SMD_ESP32-S3-WROOM-1",
+    "desc": ""
+   },
+   {
+    "name": "ESP32-S3-WROOM-1U",
+    "uuid": "440240aaaf7547528d5a07fac126461b",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "ESP32-S3-WROOM-1U",
+    "fp": "WIRELM-SMD_ESP32-S3-WROOM-1U",
+    "desc": ""
+   },
+   {
+    "name": "ESP32-S3-WROOM-1-N16R16VA",
+    "uuid": "fddf538435664a0f9359cacc9731e743",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "ESP32-S3-WROOM-1-N16R16VA",
+    "fp": "WIRELM-SMD_ESP32-S3-WROOM-1",
+    "desc": ""
+   }
+  ],
+  "BQ24075": [
+   {
+    "name": "BQ24075TRGTR",
+    "uuid": "7455829b825d459aab5034e236c7a62a",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "BQ24075TRGTR",
+    "fp": "VQFN-16_L3.0-W3.0-P0.50-TL-EP1.7",
+    "desc": "工作电压:4.35V~6.4V;最大充电电流:1.5A;电池类型:锂电池;电池节数:1;"
+   },
+   {
+    "name": "BQ24075TRGTT",
+    "uuid": "88e3392178534c62aac0ef03f87ba7cf",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "BQ24075TRGTT",
+    "fp": "VQFN-16_L3.0-W3.0-P0.50-TL-EP1.7",
+    "desc": "工作电压:4.35V~6.4V;最大充电电流:1.5A;电池类型:锂电池;电池节数:1;"
+   },
+   {
+    "name": "BQ24075RGTT",
+    "uuid": "b2a63169b8ec452090c062ea576b071c",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "BQ24075RGTT",
+    "fp": "VQFN-16_L3.0-W3.0-P0.50-TL-EP1.7",
+    "desc": "工作电压:4.35V~6.4V;最大充电电流:1.5A;电池类型:锂电池;电池节数:1;"
+   }
+  ],
+  "TPS562201": [
+   {
+    "name": "TPS562201DDCR",
+    "uuid": "b776d530620d47debdec45134a3ff8f9",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "TPS562201DDCR",
+    "fp": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR",
+    "desc": "功能类型:降压型;工作电压:4.5V~17V;输出电压:768mV~7V;输出电流:2A;输出类型:可调;"
+   },
+   {
+    "name": "TPS562201DDCT",
+    "uuid": "9bf13171c72e4606a44af1856286ae22",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "TPS562201DDCT",
+    "fp": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR",
+    "desc": "功能类型:降压型;工作电压:4.5V~17V;输出电压:768mV~7V;输出电流:2A;输出类型:可调;"
+   },
+   {
+    "name": "MSTPS562201DDCR",
+    "uuid": "9d8b9823cf424a2297f5b373f7f0fdba",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MSTPS562201DDCR",
+    "fp": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR",
+    "desc": "功能类型:降压型;工作电压:4.5V~16V;输出电压:800mV~6V;输出电流:2A;输出类型:可调;"
+   }
+  ],
+  "ES8311": [
+   {
+    "name": "ES8311",
+    "uuid": "fe5e5027dfd04b5daa94f470f98cba94",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "ES8311",
+    "fp": "WQFN-20_L3.0-W3.0-P0.40-BL-EP1.7",
+    "desc": "类型:编解码器;接口类型:I2C；I2S;采样率:8kHz~96kHz;"
+   },
+   {
+    "name": "ES8311-S",
+    "uuid": "38766b8881264839b636aa5aab5894fd",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "ES8311-S",
+    "fp": "QFN-20_L3.0-W3.0-P0.40-TL-EP1.7",
+    "desc": ""
+   },
+   {
+    "name": "SMDES8311",
+    "uuid": "9bbad5ebf7b6445c91d222ad2ed0f425",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "SMDES8311",
+    "fp": "QFN-20_L3.0-W3.0-P0.40-TL-EP1.7",
+    "desc": ""
+   }
+  ],
+  "PAM8302": [
+   {
+    "name": "PAM8302AAYCR",
+    "uuid": "fcad511546444813865a9c3944f445ef",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "PAM8302AAYCR",
+    "fp": "PDFN-8_L3.1-W3.1-P0.65-BL-EP",
+    "desc": ""
+   },
+   {
+    "name": "PAM8302AASCR",
+    "uuid": "9bb0c7c4480b40bcbee7751ec8034281",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "PAM8302AASCR",
+    "fp": "MSOP-8_L3.0-W3.0-P0.65-LS5.0-BL",
+    "desc": "功放类型:D类功放;扬声器通道数:单声道;输出功率:2.5Wx1@4Ω;静态电流(Iq):4mA;"
+   },
+   {
+    "name": "PAM8302AADCR",
+    "uuid": "e8409d4dc9384b90ad95343514fc6a3c",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "PAM8302AADCR",
+    "fp": "SOP-8_L4.9-W3.9-P1.27-LS6.0-BL",
+    "desc": "功放类型:D类功放;扬声器通道数:单声道;输出功率:2.5Wx1@4Ω;静态电流(Iq):4mA;"
+   }
+  ],
+  "MAX17048": [
+   {
+    "name": "MAX17048X+T10",
+    "uuid": "a1658db6486e4aa5908a4307807da7a4",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MAX17048X+T10",
+    "fp": "CSP-8_L1.7-W0.9-R2-C4-P0.40-TL",
+    "desc": "工作电压:2.5V~4.5V;最大充电电流:-;电池类型:锂电池;电池节数:1;"
+   },
+   {
+    "name": "MAX17048G+T10",
+    "uuid": "3fc7026b3d874cf0bc17a35fb31deabf",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MAX17048G+T10",
+    "fp": "TDFN-8_L2.0-W2.0-P0.50-BL-EP1.2",
+    "desc": "工作电压:2.5V~4.5V;最大充电电流:-;电池类型:锂电池;电池节数:1;"
+   }
+  ],
+  "USBLC6": [
+   {
+    "name": "USBLC6-4SC6",
+    "uuid": "dc4aa24c81754809b2caa7b63110109a",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "USBLC6-4SC6_C252436",
+    "fp": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR",
+    "desc": "反向截止电压(Vrwm):5.25V;最大钳位电压:17V;峰值脉冲电流(Ipp)@10/1000us:5A;击穿电压:"
+   },
+   {
+    "name": "USBLC6-2SC6_C5250994",
+    "uuid": "a9aa9f47c0fa472dbf6d1f50e15b4170",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "USBLC6-2SC6_C5250994",
+    "fp": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL",
+    "desc": "反向截止电压(Vrwm):5V;钳位电压:15V;峰值脉冲电流(Ipp):6A;峰值脉冲功率(Ppp):150W;击穿电"
+   },
+   {
+    "name": "USBLC6-2SC6Y",
+    "uuid": "b403d214f17545ed9c033367b052a235",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "USBLC6-2SC6Y",
+    "fp": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL",
+    "desc": "反向截止电压(Vrwm):5V;钳位电压:12V;峰值脉冲电流(Ipp):9A@8/20us;峰值脉冲功率(Ppp):1"
+   }
+  ],
+  "PCA9685": [
+   {
+    "name": "PCA9685BS",
+    "uuid": "d0af67cf197043cc8558dbb97ea5c87f",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "PCA9685BS",
+    "fp": "QFN-28_L6.0-W6.0-P0.65-TL-EP4.1",
+    "desc": ""
+   },
+   {
+    "name": "PCA9685PW,112",
+    "uuid": "eccb18a96eb244488f58e42e8a9c580d",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "PCA9685PW,112",
+    "fp": "TSSOP-28_L9.7-W4.4-P0.65-LS6.4-BL",
+    "desc": "类型:-;工作电压(DC):2.3V~5.5V;开关频率:200Hz;通道数:16;输出电压:5.5V;输出电流:25m"
+   },
+   {
+    "name": "PCA9685BS,118",
+    "uuid": "0a7b1adebfc54575a15cf64da2452387",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "PCA9685BS,118",
+    "fp": "QFN-28_L6.0-W6.0-P0.65-TL-EP4.1",
+    "desc": "工作电压(DC):2.3V~5.5V;开关频率:200Hz;通道数:16;输出电压:5.5V;输出电流:25mA;调光:"
+   }
+  ],
+  "DRV8833": [
+   {
+    "name": "DRV8833PW",
+    "uuid": "128de584d19a49d2acbd7806640f98e0",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "DRV8833PW",
+    "fp": "HTSSOP-16_L5.0-W4.4-P0.65-LS6.4-TL-EP-1",
+    "desc": ""
+   },
+   {
+    "name": "DRV8833LPWPR",
+    "uuid": "0624162a8e42413a9082de33f38ed37f",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "DRV8833LPWPR",
+    "fp": "ETSSOP-16_L5.0-W4.4-P0.65-LS6.4-BL-EP",
+    "desc": ""
+   },
+   {
+    "name": "DRV8833PW_C3681295",
+    "uuid": "ea72048e7ebe4ae38d8253ead44a9a4b",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "DRV8833PW_C3681295",
+    "fp": "TSSOP-16_L5.0-W4.4-P0.65-LS6.4-BL",
+    "desc": "DRV8833 具有电流调节功能的 10.8V、2A、双通道 H 桥电机驱动器"
+   }
+  ],
+  "MT3608": [
+   {
+    "name": "MT3608",
+    "uuid": "46b4913582294ab1a014b05451732c50",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MT3608",
+    "fp": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL",
+    "desc": "功能类型:升压型;工作电压:2V~24V;输出电压:600mV~28V;输出电流:2A;输出类型:可调;"
+   },
+   {
+    "name": "MT3608_C9900092060",
+    "uuid": "70175d84eda4404696362a3d2b2cc01c",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MT3608_C9900092060",
+    "fp": "SOT-23-6_L2.9-W1.6-P0.95-LS2.9-BL",
+    "desc": ""
+   },
+   {
+    "name": "MT3608L",
+    "uuid": "9b55491a9ca54230aaea4b2567c4fa14",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MT3608L",
+    "fp": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL_3",
+    "desc": "功能类型:升压型;工作电压:2.2V~16V;输出电压:600mV~20V;输出电流:2.5A;输出类型:可调;"
+   }
+  ],
+  "AP2112": [
+   {
+    "name": "AP2112K-3.3TRG1_C23380830",
+    "uuid": "c6ab0aaa13014368b771e7e0f9a2927a",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "AP2112K-3.3TRG1_C23380830",
+    "fp": "SOT-23-5_L2.9-W1.6-P0.95-LS2.8-BR",
+    "desc": "输出极性:正极;工作电压:5.5V;输出电压:3.3V;输出电流:600mA;电源纹波抑制比(PSRR):75dB@(1"
+   },
+   {
+    "name": "AP2112R5A-1.8TRG1",
+    "uuid": "f07e4204c30a41478700ec9f94e07782",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "AP2112R5A-1.8TRG1",
+    "fp": "SOT-89-5_L4.5-W2.5-P1.50-LS4.5-BR",
+    "desc": "输出极性:正极;工作电压:6V;输出电压:1.8V;输出电流:600mA;电源纹波抑制比(PSRR):65dB@(1kH"
+   },
+   {
+    "name": "AP2112K-3.3TRG1",
+    "uuid": "96423716b14e4b449901f431653f1108",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "AP2112K-3.3TRG1",
+    "fp": "SOT-25-5_L2.9-W1.6-P0.95-LS2.8-BL",
+    "desc": "输出极性:正极;工作电压:6V;输出电压:3.3V;输出电流:600mA;电源纹波抑制比(PSRR):65dB@(1kH"
+   }
+  ],
+  "MMBT3904": [
+   {
+    "name": "MMBT3904(RANGE:100-300)",
+    "uuid": "e84258a7c4c54ed6b903438d47c3f671",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MMBT3904",
+    "fp": "SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR",
+    "desc": "晶体管类型:NPN;集电极电流(Ic):200mA;集射极击穿电压(Vceo):40V;耗散功率(Pd):200mW;直"
+   },
+   {
+    "name": "MMBT3904",
+    "uuid": "0738f075184c4f3d85e8b6dcfd6ac11b",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MMBT3904_C2931710",
+    "fp": "SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR",
+    "desc": ""
+   },
+   {
+    "name": "MMBT3904_C9900151639",
+    "uuid": "92d05b0b9d14413ebf8013d82b0097da",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MMBT3904_C9900151639",
+    "fp": "SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR",
+    "desc": ""
+   }
+  ],
+  "MMBT3906": [
+   {
+    "name": "MMBT3906",
+    "uuid": "64baf8e35d8040ca99e1c0bfc00a83c5",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MMBT3906_C2931711",
+    "fp": "SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR",
+    "desc": ""
+   },
+   {
+    "name": "MMBT3906DC",
+    "uuid": "348ee6733c794ac58a7ff07dd716b41f",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MMBT3906DC",
+    "fp": "DFN-3_L1.0-W0.6-P0.65-BR_MMBT3906DC",
+    "desc": "晶体管类型:PNP;集电极电流(Ic):200mA;集射极击穿电压(Vceo):40V;耗散功率(Pd):250mW;直"
+   },
+   {
+    "name": "AZ5125-02F",
+    "uuid": "25b51f7743694a22a415913fbcf255a3",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "AZ5125-02F",
+    "fp": "DFN-3_L1.0-W0.6-P0.65-BR_MMBT3906DC",
+    "desc": "极性:单向;反向截止电压(Vrwm):5V;钳位电压:11V;击穿电压(VBR):5.7V;"
+   }
+  ],
+  "SS34": [
+   {
+    "name": "SS34_C8678",
+    "uuid": "009407eaaa604eb9b6f73cc3868f316d",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "SS34_C8678",
+    "fp": "SMA_L4.3-W2.6-LS5.2-RD",
+    "desc": "二极管配置:独立式;正向压降(Vf):550mV@3A;直流反向耐压(Vr):40V;整流电流:3A;"
+   },
+   {
+    "name": "SS34",
+    "uuid": "8f5432cbd8844407abbc4f3dfc4821ff",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "SS34_C9900023345",
+    "fp": "SMA_L4.3-W2.6-LS5.0-RD",
+    "desc": ""
+   },
+   {
+    "name": "DW-48-09-G-S-315",
+    "uuid": "f4802e83be9147748eafefdff6b3e981",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "DW-48-09-G-S-315",
+    "fp": "HDR-TH_ZW-48-15-S-S-340-200-LL",
+    "desc": "间距:2.54mm;安装方式:直插;排数:单排;总PIN位数:48P;触头镀层:金;颜色:黑色;"
+   }
+  ],
+  "P6KE6V8": [
+   {
+    "name": "P6KE6V8A-T",
+    "uuid": "f6bca6eaa384408cb58a9fc0851a3bcc",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "P6KE6V8A-T",
+    "fp": "DO-15_BD3.1-L6.7-P10.70-D0.8-RD",
+    "desc": "极性:单向;反向截止电压(Vrwm):5.8V;钳位电压:10.5V;峰值脉冲电流(Ipp):57A;峰值脉冲功率(Pp"
+   },
+   {
+    "name": "P6KE6V8A-B",
+    "uuid": "a792e780cba94eb395228265d9ca7f69",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "P6KE6V8A-B",
+    "fp": "DO-15_BD3.1-L6.7-P10.70-D0.8-RD",
+    "desc": "反向截止电压(Vrwm):5.8V;钳位电压:10.5V;峰值脉冲电流(Ipp):57A;峰值脉冲功率(Ppp):600"
+   },
+   {
+    "name": "P6KE6V8CA-T",
+    "uuid": "6ccc2b61d99f48c3b160d7b0406aedf9",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "P6KE6V8CA-T",
+    "fp": "DO-15_BD3.1-L6.7-P10.70-D0.8-BI",
+    "desc": "极性:双向;反向截止电压(Vrwm):5.8V;钳位电压:10.5V;峰值脉冲电流(Ipp):57A;峰值脉冲功率(Pp"
+   }
+  ],
+  "PESD5": [
+   {
+    "name": "PESD5V0V1BL-QYL",
+    "uuid": "d0998f9268654f0280f2eae21bc888eb",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "PESD5V0V1BL-QYL",
+    "fp": "SOD-882_PESD5V0V1BL-QYL",
+    "desc": "二极管配置:-;稳压值(标称值):-;稳压值(范围值):-;耗散功率(Pd):-;"
+   },
+   {
+    "name": "PESD5V0F1BLD-Q",
+    "uuid": "ea5188171dce4621af732e19422ad6e4",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "PESD5V0F1BLD-Q",
+    "fp": "DFN1006-2L-BI",
+    "desc": ""
+   },
+   {
+    "name": "PESD5V0U4BW,115",
+    "uuid": "59a8f354429d4e0f87d3821ad8219909",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "PESD5V0U4BW,115",
+    "fp": "SOT-665-5_L1.6-W1.2-P0.50-LS1.6-BR",
+    "desc": "极性:双向;反向截止电压(Vrwm):5V;钳位电压:-;峰值脉冲功率(Ppp):-;击穿电压:6.5V;"
+   }
+  ],
+  "TYPE-C": [
+   {
+    "name": "TYPE-C",
+    "uuid": "a83e0b1958dd458fa2fbca3143677865",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "TYPE-C_C9900012652",
+    "fp": "TYPE-C-SMD_TYPE-C-C9900012652",
+    "desc": ""
+   },
+   {
+    "name": "TYPE-C-16-M-10",
+    "uuid": "583f63909602465c98535d681ffbb7c7",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "TYPE-C-16-M-10",
+    "fp": "USB-C-SMD_TYPE-C-16-M-10",
+    "desc": ""
+   },
+   {
+    "name": "TCR02-32112402-11",
+    "uuid": "d145878536bd49d5ac7c7b3e01b42c15",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "TCR02-32112402-11",
+    "fp": "USB-TYPE-C-SMD_TCR02-32112402-11",
+    "desc": ""
+   }
+  ],
+  "USB-C": [
+   {
+    "name": "UCB11L69P16",
+    "uuid": "429b6ff136414074ac157a3d6b2e3edb",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "UCB11L69P16",
+    "fp": "TYPE-C-SMD_16P-UCB11L69P16",
+    "desc": ""
+   },
+   {
+    "name": "USB-CF-SMT-013-HB",
+    "uuid": "9daabe6d00e940109b99db28281a5921",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "USB-CF-SMT-013-HB",
+    "fp": "USB-C-SMD_USB-CF-SMT-013-HB",
+    "desc": ""
+   },
+   {
+    "name": "2024100002",
+    "uuid": "ce0d099288e4457ba3604cf1e4dad2c6",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "2024100002",
+    "fp": "USB-C-SMD_2024100002",
+    "desc": ""
+   }
+  ],
+  "XH-2": [
+   {
+    "name": "WT250ML-044T",
+    "uuid": "76fa569fe357456486f83f26e8e08cd8",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "WT250ML-044T",
+    "fp": "CONN-SMD_4P-P2.50_WT250ML-044T",
+    "desc": ""
+   },
+   {
+    "name": "2.54单排排针",
+    "uuid": "1b22b11c75b348cba8b9d18d7a337819",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "2.54单排排针",
+    "fp": "HDR-TH_5P-P2.54-V-M_C9900004028",
+    "desc": ""
+   },
+   {
+    "name": "XH-2WLT-2.54MM-PCB",
+    "uuid": "fed3452e13f74706bd7348ba85b27271",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "XH-2WLT-2.54MM-PCB",
+    "fp": "CONN-SMD_2P-P2.54_XH2.54-2AB",
+    "desc": ""
+   }
+  ],
+  "PH-2": [
+   {
+    "name": "XH2.0MM-8P-卧贴,逆变",
+    "uuid": "58750618df4944c0b7adad928039b6b5",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "XH2.0MM-8P-卧贴,逆变",
+    "fp": "CONN-SMD_8P-P2.00_XH2.0MM-8P",
+    "desc": ""
+   },
+   {
+    "name": "3P弹针公头",
+    "uuid": "4fe1dcb21ffd4b20b9e1b2bf62fd508c",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "3P弹针公头",
+    "fp": "CONN-SMD_3P-P2.50_C9900012544",
+    "desc": ""
+   },
+   {
+    "name": "PH2.0-2P",
+    "uuid": "75bc055d35c146329791a7986359a361",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "PH2.0-2P_C9900095162",
+    "fp": "CONN-TH_2P-P2.00_BOSSIE_BX-PH2.0-2PZZ",
+    "desc": ""
+   }
+  ],
+  "排针 2.54": [
+   {
+    "name": "LTV-817S-TA1-C",
+    "uuid": "94b92fd4314c44a989f28fa11fba3d03",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "LTV-817S-TA1-C",
+    "fp": "OPTO-SMD-4_L4.6-W6.5-P2.54-LS10.3-BL",
+    "desc": "输入类型:DC;正向压降(Vf):1.2V;输出电流:50mA;隔离电压(Vrms):5kV;直流反向耐压(Vr):6V"
+   },
+   {
+    "name": "3X15P",
+    "uuid": "b1948e63c8374c0c8c3f99450bf46964",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "3X15P",
+    "fp": "HDR-TH_45P-P2.54-H-M-R3-C15-S2.54",
+    "desc": ""
+   },
+   {
+    "name": "M-P1826-A",
+    "uuid": "eb8d41a0986b44c5b978ce205343d675",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "M-P1826-A",
+    "fp": "HDR-SMD_16P-P2.54-V-M-LS4.9",
+    "desc": ""
+   }
+  ],
+  "2x8": [
+   {
+    "name": "Header8PX2",
+    "uuid": "2e68ce768e26465498520de668f62d4b",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "HEADER8PX2",
+    "fp": "HDR-TH_16P-P2.54-V-M-R2-C8-S2.54-W10.5",
+    "desc": ""
+   },
+   {
+    "name": "16P8WGJ0390T4E",
+    "uuid": "611263d1c81243a7b13a4bbad766cc69",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "16P8WGJ0390T4E",
+    "fp": "RES-ARRAY-SMD_0402-16P-L4.0-W1.6-BL-2",
+    "desc": "电阻器数:8;阻值:39Ω;精度:±5%;单个元件功率:62.5mW;温度系数:±200ppm/℃;"
+   },
+   {
+    "name": "YC248-FR-0710RL",
+    "uuid": "15d68b3affd345e7b767c83da596ad4a",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "YC248-FR-0710RL",
+    "fp": "RES-ARRAY-SMD_1606-16P-L4.0-W1.6-BL",
+    "desc": "电阻器数:8;阻值:10Ω;精度:±1%;单个元件功率:62.5mW;温度系数:±200ppm/℃;"
+   }
+  ],
+  "驻极体": [
+   {
+    "name": "B4013AM443-058",
+    "uuid": "2ec9d8d3525f49a2bcacfd57c7667914",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "B4013AM443-058",
+    "fp": "MIC-SMD_BD4.0_B4013AM423-093",
+    "desc": "指向性:全指向;输出阻抗:2.2kΩ;信噪比:58dB;灵敏度:-44dB;"
+   },
+   {
+    "name": "LOE6050PLC321CA-O8H07",
+    "uuid": "7a51aa459b8044ce9e8282ba973b5f30",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "LOE6050PLC321CA-O8H07",
+    "fp": "BUZZ-TH_BD7.0_LOE6050PLC321CA",
+    "desc": "指向性:全指向型;信噪比:70dB;灵敏度:-32dB;阻抗:2.2kΩ;"
+   },
+   {
+    "name": "GMI6025P3-915-1.8R",
+    "uuid": "4a6ca6e8df1145828b8a13b7a948ff5f",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "GMI6025P3-915-1.8R",
+    "fp": "MIC-TH_3P-BD6.0-P1.15",
+    "desc": "指向性:-;输出阻抗:-;信噪比:-;灵敏度:-;"
+   }
+  ],
+  "MIC": [
+   {
+    "name": "MIC",
+    "uuid": "e3124f5964eb487bb03bc9688a66cdb1",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MIC_C9900023869",
+    "fp": "MIC-TH_BD6.0-P2.00",
+    "desc": ""
+   },
+   {
+    "name": "MICRO5P",
+    "uuid": "acfad1be4ccf4bcfba1b09e878963e97",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "MICRO5P",
+    "fp": "MICRO-USB-SMD_MICRO-21-P2-T3",
+    "desc": ""
+   },
+   {
+    "name": "NCV33202DMR2G",
+    "uuid": "3ff087e372a649139b8903c2b264b69a",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "NCV33202DMR2G",
+    "fp": "MICRO-8_L3.0-W3.0-P0.65-LS4.9-BL",
+    "desc": "放大器数:2;轨到轨:轨到轨输入,轨到轨输出;增益带宽积(GBW):2.25MHz;输入失调电压(Vos):8mV;压摆"
+   }
+  ],
+  "轻触开关": [
+   {
+    "name": "轻触开关",
+    "uuid": "22ff850c2b2747009d2f3a7f8eed19bf",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "轻触开关_C9900017374",
+    "fp": "SW-SMD_C9900017374",
+    "desc": ""
+   },
+   {
+    "name": "B3F-4055",
+    "uuid": "76080cc24f024b778440d018264de1c6",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "B3F-4055_C9900023790",
+    "fp": "SW-TH_4P-L12.0-W12.0-P5.00-LS12.5",
+    "desc": ""
+   },
+   {
+    "name": "TS24C351006B",
+    "uuid": "9581d26bbf03476eb563edd90ad8c7cf",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "TS24C351006B",
+    "fp": "SW-SMD_TS24C351006B",
+    "desc": ""
+   }
+  ],
+  "0603WAF1002T5E": [
+   {
+    "name": "0603WAF1002T5E",
+    "uuid": "b948db94476e4027ac8953235755ec96",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF1002T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:10kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603WAF1001T5E": [
+   {
+    "name": "0603WAF1001T5E",
+    "uuid": "18db11499a04403ba8c98e2f7a687fbc",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF1001T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:1kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603WAF5101T5E": [
+   {
+    "name": "0603WAF5101T5E",
+    "uuid": "b5d09b57bc354a60b86d6a6308651647",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF5101T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:5.1kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603WAF4701T5E": [
+   {
+    "name": "0603WAF4701T5E",
+    "uuid": "0f0661658cdd4f45888ea39caf7e9650",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF4701T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:4.7kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603WAF22R0T5E": [],
+  "0603WAF4700T5E": [
+   {
+    "name": "0603WAF4700T5E",
+    "uuid": "ffa4a8b484c949cab91cf952f976a628",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF4700T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:470Ω;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603WAF2201T5E": [
+   {
+    "name": "0603WAF2201T5E",
+    "uuid": "98df714a70bd4b05a6b4009c95d1c8aa",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF2201T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:2.2kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   },
+   {
+    "name": "0603WAF2201T5E_C145170",
+    "uuid": "b7dade9143d64e6eabd38394d6d7a11b",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "060300F2201T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:2.2kΩ;精度:±1%;功率:100mW;最大工作电压:75V;"
+   }
+  ],
+  "0603WAF1801T5E": [
+   {
+    "name": "0603WAF1801T5E",
+    "uuid": "8bb0ae0c5d1043db9392f133c0870a77",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF1801T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:1.8kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603WAF3301T5E": [
+   {
+    "name": "0603WAF3301T5E",
+    "uuid": "e66f59a8a7ac4591be48aeeea16ed055",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF3301T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:3.3kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603WAF1003T5E": [
+   {
+    "name": "0603WAF1003T5E",
+    "uuid": "40ff282b3d594c33b798d1707d8406cb",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF1003T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:100kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603WAF3322T5E": [
+   {
+    "name": "0603WAF3322T5E",
+    "uuid": "84f45fa24d01488ca8e3b50571177dba",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF3322T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:33.2kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603WAF7322T5E": [
+   {
+    "name": "0603WAF7322T5E",
+    "uuid": "bf0fcc6db9994a689f68e5d251f8f662",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF7322T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:73.2kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0.15R 1206": [
+   {
+    "name": "1206W4F220JT5E",
+    "uuid": "7625bd8864564d948decc7a09a64f0df",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "1206W4F220JT5E",
+    "fp": "R1206",
+    "desc": "电阻类型:厚膜电阻;阻值:22Ω;精度:±1%;功率:250mW;工作电压:200V;温度系数:±100ppm/℃;"
+   },
+   {
+    "name": "CL31A476MPHNNNE",
+    "uuid": "5ba2c29884d34abf94f7673e638ea610",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "CL31A476MPHNNNE",
+    "fp": "C1206",
+    "desc": "容值:47uF;精度:±20%;额定电压:10V;温度系数:X5R;"
+   },
+   {
+    "name": "1206W4F4701T5E",
+    "uuid": "a0743fdc61be4f2c8dc40b5257f3e1b6",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "1206W4F4701T5E",
+    "fp": "R1206",
+    "desc": "电阻类型:厚膜电阻;阻值:4.7kΩ;精度:±1%;功率:250mW;工作电压:200V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603 104": [
+   {
+    "name": "CC0603KRX7R9BB104",
+    "uuid": "96b39256cc3f4d80bd3b503deb4f3328",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "CC0603KRX7R9BB104",
+    "fp": "C0603",
+    "desc": "容值:100nF;精度:±10%;额定电压:50V;温度系数:X7R;"
+   },
+   {
+    "name": "0603WAF2702T5E",
+    "uuid": "1d2833e4df4744629f96af8c19a61da7",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF2702T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:27kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   },
+   {
+    "name": "0603WAF200JT5E",
+    "uuid": "66fdd38c379747f4af29d3a2960c4d4e",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF200JT5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:20Ω;精度:±1%;功率:100mW;最大工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603 105": [
+   {
+    "name": "CL31B105KBHNNNE",
+    "uuid": "3abf0e9265894c698022743976b9eb46",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "CL31B105KBHNNNE",
+    "fp": "C1206",
+    "desc": "容值:1uF;精度:±10%;额定电压:50V;温度系数:X7R;"
+   },
+   {
+    "name": "0603WAF5602T5E",
+    "uuid": "5b160a02740a4a05b51e666ce1090eeb",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF5602T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:56kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   },
+   {
+    "name": "0603WAF0000T5E",
+    "uuid": "fc38f436091b49a696be03a7955956ed",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF0000T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:0Ω;精度:±1%;功率:100mW;工作电压:75V;温度系数:-;"
+   }
+  ],
+  "0603 225": [
+   {
+    "name": "X322525MOB4SI",
+    "uuid": "a423a0e649794332836c7a3ea363cede",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "X322525MOB4SI",
+    "fp": "CRYSTAL-SMD_4P-L3.2-W2.5-BL",
+    "desc": "晶振类型:贴片晶振;频率:25MHz;常温频差:±10ppm;负载电容:12pF;频率稳定度:±20ppm;"
+   },
+   {
+    "name": "X322512MSB4SI",
+    "uuid": "c55a487937c74f7187dad65ee7795fed",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "X322512MSB4SI",
+    "fp": "CRYSTAL-SMD_4P-L3.2-W2.5-BL",
+    "desc": "晶振类型:贴片晶振;频率:12MHz;常温频差:±10ppm;负载电容:20pF;频率稳定度:±20ppm;"
+   },
+   {
+    "name": "X322516MLB4SI",
+    "uuid": "cad7b33bbe024faca26c5dd8cc3e06fb",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "X322516MLB4SI",
+    "fp": "CRYSTAL-SMD_4P-L3.2-W2.5-BL",
+    "desc": "晶振类型:贴片晶振;频率:16MHz;常温频差:±10ppm;负载电容:9pF;频率稳定度:±20ppm;"
+   }
+  ],
+  "0805 226": [
+   {
+    "name": "0805W8F5601T5E",
+    "uuid": "669757594cce4bbf8022d35ce0d085d1",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0805W8F5601T5E",
+    "fp": "R0805",
+    "desc": "电阻类型:厚膜电阻;阻值:5.6kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;"
+   },
+   {
+    "name": "CL21B224KBFNNNE",
+    "uuid": "da329d35383a4a0cb057666927332260",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "CL21B224KBFNNNE",
+    "fp": "C0805",
+    "desc": "容值:220nF;精度:±10%;额定电压:50V;温度系数:X7R;"
+   },
+   {
+    "name": "0805W8F2002T5E",
+    "uuid": "f5f5c5e6bc2b4495905cd5f37fb03a0e",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0805W8F2002T5E",
+    "fp": "R0805",
+    "desc": "电阻类型:厚膜电阻;阻值:20kΩ;精度:±1%;功率:125mW;工作电压:150V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603 475": [
+   {
+    "name": "0603WAF5602T5E",
+    "uuid": "5b160a02740a4a05b51e666ce1090eeb",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF5602T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:56kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   },
+   {
+    "name": "0603WAF0000T5E",
+    "uuid": "fc38f436091b49a696be03a7955956ed",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF0000T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:0Ω;精度:±1%;功率:100mW;工作电压:75V;温度系数:-;"
+   },
+   {
+    "name": "0603WAF1302T5E",
+    "uuid": "0207b0d5eeee4358a183f24ad21117af",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF1302T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:13kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "0603 222": [
+   {
+    "name": "0603B222K500NT",
+    "uuid": "aea1313271ae4ae9b411fe15579dc00a",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603B222K500NT",
+    "fp": "C0603",
+    "desc": "容值:2.2nF;精度:±10%;额定电压:50V;温度系数:X7R;"
+   },
+   {
+    "name": "0603WAF5602T5E",
+    "uuid": "5b160a02740a4a05b51e666ce1090eeb",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF5602T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:56kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   },
+   {
+    "name": "0603WAF0000T5E",
+    "uuid": "fc38f436091b49a696be03a7955956ed",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF0000T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:0Ω;精度:±1%;功率:100mW;工作电压:75V;温度系数:-;"
+   }
+  ],
+  "0603 102": [
+   {
+    "name": "0603WAF5100T5E",
+    "uuid": "33a3102241ba4ff69c357d325e1097f2",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF5100T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:510Ω;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   },
+   {
+    "name": "0603WAF200KT5E",
+    "uuid": "a9d5ecddb0ee4d1f829974f4feb52ec1",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF200KT5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:2Ω;精度:±1%;功率:100mW;工作电压:75V;温度系数:±200ppm/℃;"
+   },
+   {
+    "name": "0603WAF5602T5E",
+    "uuid": "5b160a02740a4a05b51e666ce1090eeb",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF5602T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:56kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   }
+  ],
+  "电解 100uF 16V": [
+   {
+    "name": "TAJB107K006RNJ",
+    "uuid": "5b341da3a32c443eab3a65f151529984",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "TAJB107K006RNJ",
+    "fp": "CASE-B_3528",
+    "desc": "容值:100uF;精度:±10%;额定电压:6.3V;等效串联电阻(ESR):1.7Ω@100kHz;"
+   },
+   {
+    "name": "CL31A107MQHNNNE",
+    "uuid": "a110bb2c7fd046cdb078d7f64c0f9f04",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "CL31A107MQHNNNE",
+    "fp": "C1206",
+    "desc": "容值:100uF;精度:±20%;额定电压:6.3V;温度系数:X5R;"
+   },
+   {
+    "name": "16V470UF",
+    "uuid": "9d572a2c6fc342808f7b3ac7ebc07b53",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "16V470UF",
+    "fp": "CAP-SMD_BD8.0-L8.3-W8.3-LS9.3-FD",
+    "desc": ""
+   }
+  ],
+  "LED 0603": [
+   {
+    "name": "KT-0603W",
+    "uuid": "8ffc231b27a1442aa3eb181a5df78c8d",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603White light_C2290",
+    "fp": "LED0603-R-RD_WHITE",
+    "desc": "灯头类型:1.6mmx0.8mm方形灯头;发光颜色:白色;正向压降(Vf):2.6V~3.1V;功率:100mW;正向电"
+   },
+   {
+    "name": "0603WAF5602T5E",
+    "uuid": "5b160a02740a4a05b51e666ce1090eeb",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF5602T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:56kΩ;精度:±1%;功率:100mW;工作电压:75V;温度系数:±100ppm/℃;"
+   },
+   {
+    "name": "0603WAF0000T5E",
+    "uuid": "fc38f436091b49a696be03a7955956ed",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "0603WAF0000T5E",
+    "fp": "R0603",
+    "desc": "电阻类型:厚膜电阻;阻值:0Ω;精度:±1%;功率:100mW;工作电压:75V;温度系数:-;"
+   }
+  ],
+  "2.2uH": [
+   {
+    "name": "2.2uH",
+    "uuid": "4cf017de3ac14b4cbaaa05120f4fe778",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "2.2UH_C9900023765",
+    "fp": "IND-SMD_L2.5-W2.0-VLS252012CX-150M",
+    "desc": ""
+   },
+   {
+    "name": "IND\\L2.5XW",
+    "uuid": "969e13d9edec4a528b3b9e250b5ae1cf",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "IND\\L2.5XW",
+    "fp": "IND-SMD_L2.5-W2.0_YXNAQ252010-3R3M",
+    "desc": ""
+   },
+   {
+    "name": "2.2UH5A贴片电感",
+    "uuid": "3871f7e2c1754cefa9a379ab71e67875",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "2.2UH5A贴片电感",
+    "fp": "IND-SMD_L10.5-W10.0",
+    "desc": ""
+   }
+  ],
+  "6.8uH": [
+   {
+    "name": "6.8UH(LIKESMCJ)",
+    "uuid": "7aa455cf9e9f4bd9a08a548b01808a48",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "6.8UH(LIKESMCJ)",
+    "fp": "IND-SMD_L6.9-W6.5",
+    "desc": ""
+   },
+   {
+    "name": "LQH5BPB",
+    "uuid": "add4d11cc25741628bd9854f3693cb68",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "LQH5BPB",
+    "fp": "IND-SMD_L5.0-W5.0",
+    "desc": ""
+   },
+   {
+    "name": "HX CYH125-6.8UH",
+    "uuid": "2170d16130fe4443aedb307a20aabd25",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "HX CYH125-6.8UH",
+    "fp": "IND-SMD_L12.5-W12.5_HXCYH125-6.8UH",
+    "desc": "电感值:6.8uH;精度:±30%;额定电流:7.2A;直流电阻(DCR):14mΩ;"
+   }
+  ],
+  "SOT-23-6 电感 22uH": [
+   {
+    "name": "SPM10065VC-680M-D",
+    "uuid": "6b660065898b4e6da3c517182d2ad616",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "SPM10065VC-680M-D",
+    "fp": "IND-SMD_L10.5-W10.0",
+    "desc": ""
+   },
+   {
+    "name": "共模电感9*5*3",
+    "uuid": "e5fad39974fc4135b9b512e7a29f94b1",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "FILTER9X5X3_C9900009115",
+    "fp": "IND-TH_4P-L10.9-W4.2-P3.70-TL",
+    "desc": ""
+   },
+   {
+    "name": "RH104-6.8UH",
+    "uuid": "cdbc4b1b48af4eae8b174ace25be845b",
+    "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+    "sym": "RH104-6.8UH",
+    "fp": "IND-SMD_L10.7-W10.0_ETQP5MXXXX",
+    "desc": ""
+   }
+  ]
+ },
+ "windowId": "dd9751d1-f3e3-4319-b4f9-9380de92a94c"
+}
