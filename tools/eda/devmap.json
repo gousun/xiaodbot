@@ -1,0 +1,302 @@
+{
+ "MCU": {
+  "name": "ESP32-S3-WROOM-1",
+  "uuid": "ebc5227ec05f4bcbbb5581e49a5f7cc6",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "WIRELM-SMD_ESP32-S3-WROOM-1"
+ },
+ "BQ24075": {
+  "name": "BQ24075TRGTR",
+  "uuid": "7455829b825d459aab5034e236c7a62a",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "VQFN-16_L3.0-W3.0-P0.50-TL-EP1.7"
+ },
+ "TPS562201": {
+  "name": "TPS562201DDCR",
+  "uuid": "b776d530620d47debdec45134a3ff8f9",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BR"
+ },
+ "ES8311": {
+  "name": "ES8311",
+  "uuid": "fe5e5027dfd04b5daa94f470f98cba94",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "WQFN-20_L3.0-W3.0-P0.40-BL-EP1.7"
+ },
+ "PAM8302": {
+  "name": "PAM8302AASCR",
+  "uuid": "9bb0c7c4480b40bcbee7751ec8034281",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "MSOP-8_L3.0-W3.0-P0.65-LS5.0-BL"
+ },
+ "USBLC6": {
+  "name": "USBLC6-2SC6",
+  "uuid": "1e5e214711544da8ba71fb2137ae703f",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL"
+ },
+ "MAX17048": {
+  "name": "MAX17048G+T10",
+  "uuid": "3fc7026b3d874cf0bc17a35fb31deabf",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "TDFN-8_L2.0-W2.0-P0.50-BL-EP1.2"
+ },
+ "MIC": {
+  "name": "BOM9745CP4.5-V403D",
+  "uuid": "9c68efeb94bb4c5f9b5339c08942c5e3",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "MIC-TH_BD9.7-P2.54_BOM9745CP4.5-V403D"
+ },
+ "MMBT3904": {
+  "name": "MMBT3904(RANGE:100-300)",
+  "uuid": "e84258a7c4c54ed6b903438d47c3f671",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR"
+ },
+ "MMBT3906": {
+  "name": "MMBT3906",
+  "uuid": "64baf8e35d8040ca99e1c0bfc00a83c5",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "SOT-23-3_L2.9-W1.3-P1.90-LS2.4-BR"
+ },
+ "TVS_USB": {
+  "name": "PESD5V0V1BL-QYL",
+  "uuid": "d0998f9268654f0280f2eae21bc888eb",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "SOD-882_PESD5V0V1BL-QYL"
+ },
+ "USBC": {
+  "name": "UCB11L69P16",
+  "uuid": "429b6ff136414074ac157a3d6b2e3edb",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "TYPE-C-SMD_16P-UCB11L69P16"
+ },
+ "BAT_PH2": {
+  "name": "PH2.0-2P",
+  "uuid": "75bc055d35c146329791a7986359a361",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "CONN-TH_2P-P2.00_BOSSIE_BX-PH2.0-2PZZ"
+ },
+ "HDR2x8": {
+  "name": "Header8PX2",
+  "uuid": "2e68ce768e26465498520de668f62d4b",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "HDR-TH_16P-P2.54-V-M-R2-C8-S2.54-W10.5"
+ },
+ "HDR1x8": {
+  "name": "排母HDR1X8-2.54",
+  "uuid": "c1faec602a6c46428947240c5bf805f9",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "HDR-TH_8P-P2.54-V-F"
+ },
+ "SPK_PH2": {
+  "name": "PH2.0-2P",
+  "uuid": "75bc055d35c146329791a7986359a361",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "CONN-TH_2P-P2.00_BOSSIE_BX-PH2.0-2PZZ"
+ },
+ "SW_BTN": {
+  "name": "轻触开关",
+  "uuid": "22ff850c2b2747009d2f3a7f8eed19bf",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "SW-SMD_C9900017374"
+ },
+ "LED": {
+  "name": "KT-0603W",
+  "uuid": "8ffc231b27a1442aa3eb181a5df78c8d",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "LED0603-R-RD_WHITE"
+ },
+ "DRV8833": {
+  "name": "DRV8833PW",
+  "uuid": "128de584d19a49d2acbd7806640f98e0",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "HTSSOP-16_L5.0-W4.4-P0.65-LS6.4-TL-EP-1"
+ },
+ "PCA9685": {
+  "name": "PCA9685BS",
+  "uuid": "d0af67cf197043cc8558dbb97ea5c87f",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "QFN-28_L6.0-W6.0-P0.65-TL-EP4.1"
+ },
+ "AP2112": {
+  "name": "AP2112K-3.3TRG1_C23380830",
+  "uuid": "c6ab0aaa13014368b771e7e0f9a2927a",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "SOT-23-5_L2.9-W1.6-P0.95-LS2.8-BR"
+ },
+ "MT3608": {
+  "name": "MT3608",
+  "uuid": "46b4913582294ab1a014b05451732c50",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "SOT-23-6_L2.9-W1.6-P0.95-LS2.8-BL"
+ },
+ "L2_BUCK": {
+  "name": "SWPA3015S2R2NT",
+  "uuid": "593fe567a8f24bac962c901c2f7d4c50",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "IND-SMD_L3.0-W3.0"
+ },
+ "L1_BOOST": {
+  "name": "SWPA3015S6R8MT",
+  "uuid": "0be955ce93a74c1caaf69f4f9e943f7c",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "IND-SMD_L3.0-W3.0_SWPA3010S"
+ },
+ "SS34": {
+  "name": "SS34_C8678",
+  "uuid": "009407eaaa604eb9b6f73cc3868f316d",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "SMA_L4.3-W2.6-LS5.2-RD"
+ },
+ "TVS_MOT": {
+  "name": "P6KE6V8A-T",
+  "uuid": "f6bca6eaa384408cb58a9fc0851a3bcc",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "DO-15_BD3.1-L6.7-P10.70-D0.8-RD"
+ },
+ "RSENSE_1206": {
+  "name": "1206W4F220JT5E",
+  "uuid": "7625bd8864564d948decc7a09a64f0df",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R1206"
+ },
+ "MOTOR_PH2": {
+  "name": "PH2.0-2P",
+  "uuid": "75bc055d35c146329791a7986359a361",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "CONN-TH_2P-P2.00_BOSSIE_BX-PH2.0-2PZZ"
+ },
+ "SERVO_PH3": {
+  "name": "PH2.0-3P",
+  "uuid": "b4e0453afe2e43b399f9f9f28edde2c6",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "CONN-TH_3P-P2.00_HX20007-3A"
+ },
+ "R10K": {
+  "name": "0603WAF1002T5E",
+  "uuid": "b948db94476e4027ac8953235755ec96",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R0603"
+ },
+ "R1K": {
+  "name": "0603WAF1001T5E",
+  "uuid": "18db11499a04403ba8c98e2f7a687fbc",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R0603"
+ },
+ "R5K1": {
+  "name": "0603WAF5101T5E",
+  "uuid": "b5d09b57bc354a60b86d6a6308651647",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R0603"
+ },
+ "R4K7": {
+  "name": "0603WAF4701T5E",
+  "uuid": "0f0661658cdd4f45888ea39caf7e9650",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R0603"
+ },
+ "R22": {
+  "name": "0603WAF220JT5E",
+  "uuid": "dc350a4449fc446cb76492694e54aa4c",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R0603"
+ },
+ "R470": {
+  "name": "0603WAF4700T5E",
+  "uuid": "ffa4a8b484c949cab91cf952f976a628",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R0603"
+ },
+ "R2K2": {
+  "name": "0603WAF2201T5E",
+  "uuid": "98df714a70bd4b05a6b4009c95d1c8aa",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R0603"
+ },
+ "R1K8": {
+  "name": "0603WAF1801T5E",
+  "uuid": "8bb0ae0c5d1043db9392f133c0870a77",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R0603"
+ },
+ "R3K3": {
+  "name": "0603WAF3301T5E",
+  "uuid": "e66f59a8a7ac4591be48aeeea16ed055",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R0603"
+ },
+ "R100K": {
+  "name": "0603WAF1003T5E",
+  "uuid": "40ff282b3d594c33b798d1707d8406cb",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R0603"
+ },
+ "R33K2": {
+  "name": "0603WAF3322T5E",
+  "uuid": "84f45fa24d01488ca8e3b50571177dba",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R0603"
+ },
+ "R73K2": {
+  "name": "0603WAF7322T5E",
+  "uuid": "bf0fcc6db9994a689f68e5d251f8f662",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "R0603"
+ },
+ "C100N": {
+  "name": "CC0603KRX7R9BB104",
+  "uuid": "96b39256cc3f4d80bd3b503deb4f3328",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "C0603"
+ },
+ "C1U": {
+  "name": "CL10A105KB8NNNC",
+  "uuid": "f4744ff7405a46a48e360c2c6fadeca3",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "C0603"
+ },
+ "C2U2": {
+  "name": "CL10A225KO8NNNC",
+  "uuid": "6190094a031a4d0abfa2344d5a476e28",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "C0603"
+ },
+ "C4U7": {
+  "name": "CL10A475KO8NNNC",
+  "uuid": "9d6a8d9b94504b8e8615128aa8b87628",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "C0603"
+ },
+ "C10U": {
+  "name": "CL10A106KP8NNNC",
+  "uuid": "80646d555bcf4558bdde69f7f0e5dc8d",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "C0603"
+ },
+ "C10U_0805": {
+  "name": "CL21A106KAYNNNE_C15850",
+  "uuid": "8c1f4a9e9d204b148b36ce719c891bd1",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "C0805"
+ },
+ "C22U": {
+  "name": "CL21A226MAQNNNE",
+  "uuid": "159c3da60be9490abf4e97599788a0d5",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "C0805"
+ },
+ "C100U": {
+  "name": "CL31A107MQHNNNE",
+  "uuid": "a110bb2c7fd046cdb078d7f64c0f9f04",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "C1206"
+ },
+ "C10N": {
+  "name": "CL10B103KB8NNNL",
+  "uuid": "43782520a570495fac6273c1cdcb5c1c",
+  "libraryUuid": "0819f05c4eef4c71ace90d822a990e87",
+  "fp": "C0603"
+ }
+}
