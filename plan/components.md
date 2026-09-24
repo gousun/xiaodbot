@@ -1,6 +1,6 @@
 # Spheribot 元器件清单表
 
-共 **121** 个位号（主板 73 + 子板 48）。明细按位号排列，汇总按值合并供采购点料。
+共 **125** 个位号（主板 77 + 子板 48）。明细按位号排列，汇总按值合并供采购点料。
 阻容默认 0603（0.15Ω 采样电阻为 1206；大 bulk 见封装列）。淘宝关键词见 plan/hardware-schematic.md 采购审查表。
 
 ### 主板 spheribot-main 明细
@@ -12,8 +12,9 @@
 | C3 | 10uF | C_0805 | 1. Type-C 输入与充电 | C |
 | C5 | 10uF | C_0805 | 1. Type-C 输入与充电 | C |
 | C6 | 0.1uF | C_0603 | 1. Type-C 输入与充电 | C |
-| C8 | 10uF | C_0603 | 2. 3V3 LDO 电源 | C |
-| C9 | 22uF | C_0805 | 2. 3V3 LDO 电源 | C |
+| C7 | 0.1uF | C_0603 | 2. 3V3 降压电源 | C |
+| C8 | 10uF | C_0603 | 2. 3V3 降压电源 | C |
+| C9 | 22uF | C_0805 | 2. 3V3 降压电源 | C |
 | C10 | 1uF | C_0603 | 3. 主控最小系统 | C |
 | C11 | 10uF | C_0603 | 3. 主控最小系统 | C |
 | C12 | 0.1uF | C_0603 | 3. 主控最小系统 | C |
@@ -42,6 +43,7 @@
 | J4 | GC9A01 | PinHeader_2x08_P2.54mm_Vertical | 5. 显示 GC9A01 | HDR8 |
 | J5 | OV5640 | PinHeader_2x16_P2.54mm_Vertical | 6. 摄像头 OV5640 | HDR16 |
 | J6 | SPK | PinHeader_1x02_P2.54mm_Vertical | 4. 音频 | HDR2 |
+| L2 | 2.2uH | L_4x4mm | 2. 3V3 降压电源 | L |
 | LED1 | GREEN | LED_0603 | 7. 电量计与人机状态 | LED |
 | MK1 | ELECTRET | TerminalBlock_bornier-2_P5.08mm | 4. 音频 | Electret |
 | Q1 | MMBT3904 | SOT-23 | 5. 显示 GC9A01 | MMBT3904 |
@@ -70,12 +72,14 @@
 | R22 | 10k | R_0603 | 5. 显示 GC9A01 | R |
 | R51 | 470 | R_0603 | 7. 电量计与人机状态 | R |
 | R52 | 2.2k | R_0603 | 4. 音频 | R |
+| R53 | 33.2k 1% | R_0603 | 2. 3V3 降压电源 | R |
+| R54 | 10k 1% | R_0603 | 2. 3V3 降压电源 | R |
 | SW1 | TILT | SW_SPST_TL3342 | 7. 电量计与人机状态 | SW_Push |
 | SW2 | RESET | SW_SPST_TL3342 | 3. 主控最小系统 | SW_Push |
 | SW3 | BOOT | SW_SPST_TL3342 | 3. 主控最小系统 | SW_Push |
 | U1 | ESP32-S3-WROOM-1-N8R8 | ESP32-S3-WROOM-1 | 3. 主控最小系统 | ESP32-S3-WROOM-1-N8R8 |
 | U2 | BQ24075 | QFN-16-1EP_3x3mm_P0.5mm_EP1.7x1.7mm | 1. Type-C 输入与充电 | BQ24075 |
-| U3 | AP2112K-3.3 | SOT-23-5 | 2. 3V3 LDO 电源 | AP2112K-3.3 |
+| U3 | TPS562201 | SOT-23-6 | 2. 3V3 降压电源 | TPS562201 |
 | U4 | ES8311 | QFN-20-1EP_3x3mm_P0.5mm_EP1.7x1.7mm | 4. 音频 | ES8311 |
 | U5 | PAM8302A | MSOP-8_3x3mm_P0.65mm | 4. 音频 | PAM8302A |
 | U7 | USBLC6-2SC6 | SOT-23-6 | 1. Type-C 输入与充电 | USBLC6-2SC6 |
@@ -85,9 +89,8 @@
 
 | 器件 | 型号/值 | 封装 | 数量 | 位号 |
 |---|---|---|---|---|
-| AP2112K-3.3 | AP2112K-3.3 | SOT-23-5 | 1 | U3 |
 | BQ24075 | BQ24075 | QFN-16-1EP_3x3mm_P0.5mm_EP1.7x1.7mm | 1 | U2 |
-| C | 0.1uF | C_0603 | 8 | C6, C12, C23, C24, C25, C27, C28, C31 |
+| C | 0.1uF | C_0603 | 9 | C6, C7, C12, C23, C24, C25, C27, C28, C31 |
 | C | 10uF | C_0603 | 4 | C1, C8, C11, C26 |
 | C | 10uF | C_0805 | 2 | C3, C5 |
 | C | 1uF | C_0603 | 12 | C10, C13, C14, C15, C16, C17, C18, C19, C20, C21, C22, C30 |
@@ -101,6 +104,7 @@
 | HDR2 | BATTERY | PinHeader_1x02_P2.54mm_Vertical | 1 | J2 |
 | HDR2 | SPK | PinHeader_1x02_P2.54mm_Vertical | 1 | J6 |
 | HDR8 | GC9A01 | PinHeader_2x08_P2.54mm_Vertical | 1 | J4 |
+| L | 2.2uH | L_4x4mm | 1 | L2 |
 | LED | GREEN | LED_0603 | 1 | LED1 |
 | MAX17048 | MAX17048 | WDFN-8-1EP_2x3mm_P0.5mm_EP0.4x1.6mm | 1 | U8 |
 | MMBT3904 | MMBT3904 | SOT-23 | 1 | Q1 |
@@ -109,16 +113,19 @@
 | R | 1.8k 1% | R_0603 | 1 | R1 |
 | R | 100k | R_0603 | 1 | R20 |
 | R | 10k | R_0603 | 12 | R3, R4, R5, R6, R7, R8, R11, R12, R13, R19, R21, R22 |
+| R | 10k 1% | R_0603 | 1 | R54 |
 | R | 1k | R_0603 | 1 | R18 |
 | R | 2.2k | R_0603 | 1 | R52 |
 | R | 22 | R_0603 | 2 | R14, R15 |
 | R | 3.3k | R_0603 | 1 | R2 |
+| R | 33.2k 1% | R_0603 | 1 | R53 |
 | R | 4.7k | R_0603 | 2 | R9, R10 |
 | R | 470 | R_0603 | 1 | R51 |
 | R | 5.1k | R_0603 | 2 | R16, R17 |
 | SW_Push | BOOT | SW_SPST_TL3342 | 1 | SW3 |
 | SW_Push | RESET | SW_SPST_TL3342 | 1 | SW2 |
 | SW_Push | TILT | SW_SPST_TL3342 | 1 | SW1 |
+| TPS562201 | TPS562201 | SOT-23-6 | 1 | U3 |
 | TVS | PESD5V0 | D_SMA | 1 | D1 |
 | USBLC6-2SC6 | USBLC6-2SC6 | SOT-23-6 | 1 | U7 |
 | USB_C_16P | USB-C | USB_C_Receptacle_HRO_TYPE-C-31-M-12 | 1 | J1 |
