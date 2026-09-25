@@ -1,7 +1,7 @@
 # Spheribot 元器件清单表
 
 共 **118** 个位号（主板 76 + 子板 42）。明细按位号排列，汇总按值合并供采购点料。
-阻容默认 0603（0.15Ω 采样电阻为 1206；大 bulk 见封装列）。淘宝关键词见 plan/hardware-schematic.md 采购审查表。
+阻容默认 0603（0.22Ω 采样电阻为 1206；大 bulk 见封装列）。淘宝关键词见 plan/hardware-schematic.md 采购审查表。
 
 ### 主板 spheribot-main 明细
 

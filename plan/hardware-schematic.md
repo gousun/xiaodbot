@@ -1,16 +1,16 @@
 ---
 feature: hardware-schematic
-status: in-progress
+status: delivered
 updated: 2026-09-25
 branch: feature/hardware-schematic
-commits: 4113d60..d37b912
+commits: 4113d60..e2de813
 ---
 
 # Spheribot 硬件原理图与元器件选型设计
 
 ## Report
 
-**What was built** — spheribot 双板硬件设计（2026-09-25 用户定稿 2S 改版后）：(1) plan/hardware-schematic.md 完成 T1–T10——**2S 锂电池板外充电、Type-C 仅 USB 数据（VBUS 只接 ESD 不进系统）、2S→TPS54331 降 5V（3A）→AMS1117-3.3 LDO 出 3V3** 的电源链；BQ24075 充电电路与子板 MT3608 升压整体废除，电机/舵机/功放改 5V 直供；ES8311 音频（驻极体麦 + PAM8302A/PNP 默认静音）、GC9A01、OV5640（16pin）、双 PCA9685 + DRV8833 驱动 2×N20 + 4 舵机、MAX17049 电量（CELL 直连 PACK+）、倾倒开关与状态灯；引脚分区优化保留（I2S+I2C 集中右缘、SPI/DVP 同缘、空脚 GPIO1/3/48）；TPS54331/AMS1117/MAX17049 等引脚与取值按官方手册核实（plan/refs）。(2) 派生产物全部按新架构重生成并校验通过：kicad/ 两板 KiCad 8 工程（主板 76 件/66 网、子板 41 件/31 网）、plan/pin-connections.md（9+4 模块）、plan/components.md（117 位号）、plan/模块接线原理图.docx（13 图 + 引脚表）。
+**What was built** — spheribot 双板硬件设计（2026-09-25 用户定稿 2S 改版后）：(1) plan/hardware-schematic.md 完成 T1–T10——**2S 锂电池板外充电、Type-C 仅 USB 数据（VBUS 只接 ESD 不进系统）、2S→TPS54331 降 5V（3A）→AMS1117-3.3 LDO 出 3V3** 的电源链；BQ24075 充电电路与子板 MT3608 升压整体废除，电机/舵机/功放改 5V 直供（AISEN 改 0.22Ω→0.91A/桥，5V 预算闭合 ≤3.0A）；ES8311 音频（驻极体麦 + PAM8302A/PNP 默认静音）、GC9A01、OV5640（16pin）、双 PCA9685 + DRV8833 驱动 2×N20 + 4 舵机、MAX17049 电量（CELL 直连 PACK+）、倾倒开关与状态灯；引脚分区优化保留（I2S+I2C 集中右缘、SPI/DVP 同缘、空脚 GPIO1/3/48）；TPS54331/AMS1117/MAX17049 等引脚与取值按官方手册核实（plan/refs）。(2) 派生产物全部按新架构重生成并校验通过：kicad/ 两板 KiCad 8 工程（主板 76 件/66 网、子板 42 件/31 网）、plan/pin-connections.md（9+4 模块）、plan/components.md（118 位号）、plan/模块接线原理图.docx（13 图 + 引脚表）。
 
 **Verification** — TPS54331 与 LM1117/AMS1117 数据手册入 plan/refs 抽查 PASS（TPS54331：1BOOT/2VIN/3EN/4SS/5VSENSE/6COMP/7GND/8PH、VREF=0.8V、Table7-1 的 5V 设计点 6.8µH+10k/1.91k+49.9k/4.7nF+39pF；LM1117 SOT-223：1GND/2VOUT+TAB/3VIN；MAX17049 2S 接法 CELL 直连 PACK+、VDD←3.3V）；validate.py ALL OK（S 表达式平衡、wire=label 268/268 与 143/143、J3↔J20 十六针一致、关键网抽查 U2.8=SWB/U8.3=3V3/U10.10=5V、单网守卫通过）；rg 陈旧词扫描：BQ24075/VSYS/MT3608/MAX17048/TPS562201 仅存在于历史记录与废除说明区；docx audit 全绿；S2.10 六项按 2S 版重写后 1–5 PASS，第 6 项已知边界 = GC9A01/OV5640/驻极体线序实物核对（不关闭）。独立评审（general-3）首轮 1 critical + 1 major 已修复并复核。
 
