@@ -23,7 +23,7 @@ PARTS = {
     "J1":  ("USB_C_16", "USB-C", None),
     "U7":  ("USBLC6", "USBLC6-2SC6", None),
     "R16": ("R", "5.1k", None), "R17": ("R", "5.1k", None),
-    "D1":  ("TVS", "PESD5V0", None),
+    "D1":  ("TVS", "PESD5V0", "Diode_SMD:D_SOD-323"),
     "C1":  ("C", "10uF", None), "C2": ("C", "4.7uF", None),
 
     "U2":  ("TPS54331", "TPS54331", None),
@@ -40,8 +40,8 @@ PARTS = {
     "C3":  ("C", "10uF", "Capacitor_SMD:C_0805_2012Metric"),
     "J2":  ("HDR_2", "BATTERY", None),
     "U3":  ("AMS1117", "AMS1117-3.3", None),
-    "C36": ("C", "10uF", None),
-    "C37": ("C", "22uF tantalum", None),
+    "C36": ("C", "10uF", "Capacitor_SMD:C_0805_2012Metric"),
+    "C37": ("C", "22uF tantalum", "Tantalum B (3528)"),
 
     "U1":  ("ESP32_S3_WROOM_1", "ESP32-S3-WROOM-1-N16R8", None),
     "SW2": ("SW", "RESET", None), "SW3": ("SW", "BOOT", None),

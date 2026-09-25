@@ -103,7 +103,7 @@ SYMBOLS = {
         ("37", "IO43", "R", "bidirectional"), ("38", "IO2", "R", "bidirectional"),
         ("39", "IO1", "R", "bidirectional"), ("40", "GND", "R", "power_in"),
         ("41", "EPAD", "R", "power_in"),
-    ], "ESP32-S3-WROOM-1-N8R8"),
+    ], "ESP32-S3-WROOM-1-N16R8"),
 
     # BQ24075 RGY QFN-16 (+EPAD) — pin numbers verified from datasheet text
     "BQ24075": box("U", [
@@ -242,7 +242,7 @@ FP_DEFAULT = {
     "SW": "Button_Switch_SMD:SW_SPST_TL3342",
     "Q_NPN": "Package_TO_SOT_SMD:SOT-23",
     "Q_PNP": "Package_TO_SOT_SMD:SOT-23",
-    "ESP32_S3_WROOM_1": "RF_Module:ESP32-S3-WROOM-1",
+    "ESP32_S3_WROOM_1": "RF_Module:ESP32-S3-WROOM-1",  # value overridden per design (N16R8)
     "BQ24075": "Package_DFN_QFN:QFN-16-1EP_3x3mm_P0.5mm_EP1.7x1.7mm",
     "TPS562201": "Package_TO_SOT_SMD:SOT-23-6",
     "AP2112K": "Package_TO_SOT_SMD:SOT-23-5",
@@ -257,9 +257,9 @@ FP_DEFAULT = {
     "MT3608": "Package_TO_SOT_SMD:SOT-23-6",
     "MIC": "TerminalBlock:TerminalBlock_bornier-2_P5.08mm",
     "USB_C_16": "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12",
-    "HDR_8": "Connector_PinHeader_2.54mm:PinHeader_2x08_P2.54mm_Vertical",
+    "HDR_8": "Connector_PinHeader_2.54mm:PinHeader_1x08_P2.54mm_Vertical",
     "HDR_10": "Connector_PinHeader_2.54mm:PinHeader_1x10_P2.54mm_Vertical",
-    "HDR_16": "Connector_PinHeader_2.54mm:PinHeader_2x16_P2.54mm_Vertical",
+    "HDR_16": "Connector_PinHeader_2.54mm:PinHeader_2x08_P2.54mm_Vertical",
     "HDR_2": "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical",
     "HDR_3": "Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical",
 }

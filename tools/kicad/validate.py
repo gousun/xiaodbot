@@ -99,6 +99,19 @@ def main():
     if bad:
         ok_all = False
 
+    # single-pin net guard (intentional singles are whitelisted)
+    SINGLE_OK = {"SPARE48"}
+    for board_mod, name in ((M, "main"), (D, "driver")):
+        counts = {}
+        for (r, p), net in board_mod.NETMAP.items():
+            if net is None or (r, p) in set(map(tuple, board_mod.NC)):
+                continue
+            counts.setdefault(net, []).append(f"{r}.{p}")
+        singles = [n for n, v in counts.items() if len(v) < 2 and n not in SINGLE_OK]
+        print(f"{name} single-pin nets:", singles if singles else "NONE")
+        if singles:
+            ok_all = False
+
     sys.exit(0 if ok_all else 1)
 
 

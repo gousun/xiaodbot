@@ -1,6 +1,6 @@
 # Spheribot 元器件清单表
 
-共 **117** 个位号（主板 76 + 子板 41）。明细按位号排列，汇总按值合并供采购点料。
+共 **118** 个位号（主板 76 + 子板 42）。明细按位号排列，汇总按值合并供采购点料。
 阻容默认 0603（0.15Ω 采样电阻为 1206；大 bulk 见封装列）。淘宝关键词见 plan/hardware-schematic.md 采购审查表。
 
 ### 主板 spheribot-main 明细
@@ -39,15 +39,15 @@
 | C32 | 4.7nF | C_0603 | 2. 2S 电池输入与 5V 降压 | C |
 | C33 | 39pF | C_0603 | 2. 2S 电池输入与 5V 降压 | C |
 | C34 | 10nF | C_0603 | 2. 2S 电池输入与 5V 降压 | C |
-| C36 | 10uF | C_0603 | 3. 3V3 LDO | C |
-| C37 | 22uF tantalum | C_0603 | 3. 3V3 LDO | C |
-| D1 | PESD5V0 | D_SMA | 1. Type-C 数据口 | TVS |
+| C36 | 10uF | C_0805 | 3. 3V3 LDO | C |
+| C37 | 22uF tantalum | Tantalum B (3528) | 3. 3V3 LDO | C |
+| D1 | PESD5V0 | D_SOD-323 | 1. Type-C 数据口 | TVS |
 | D2 | SS34 | D_SMA | 2. 2S 电池输入与 5V 降压 | SS34 |
 | J1 | USB-C | USB_C_Receptacle_HRO_TYPE-C-31-M-12 | 1. Type-C 数据口 | USB_C_16P |
 | J2 | BATTERY | PinHeader_1x02_P2.54mm_Vertical | 2. 2S 电池输入与 5V 降压 | HDR2 |
-| J3 | BOARD_LINK | PinHeader_2x16_P2.54mm_Vertical | 9. 板间连接 | HDR16 |
-| J4 | GC9A01 | PinHeader_2x08_P2.54mm_Vertical | 6. 显示 GC9A01 | HDR8 |
-| J5 | OV5640 | PinHeader_2x16_P2.54mm_Vertical | 7. 摄像头 OV5640 | HDR16 |
+| J3 | BOARD_LINK | PinHeader_2x08_P2.54mm_Vertical | 9. 板间连接 | HDR16 |
+| J4 | GC9A01 | PinHeader_1x08_P2.54mm_Vertical | 6. 显示 GC9A01 | HDR8 |
+| J5 | OV5640 | PinHeader_2x08_P2.54mm_Vertical | 7. 摄像头 OV5640 | HDR16 |
 | J6 | SPK | PinHeader_1x02_P2.54mm_Vertical | 5. 音频 | HDR2 |
 | L2 | 6.8uH | L_4x4mm | 2. 2S 电池输入与 5V 降压 | L |
 | LED1 | GREEN | LED_0603 | 8. 电量计与人机状态 | LED |
@@ -76,7 +76,7 @@
 | SW1 | TILT | SW_SPST_TL3342 | 8. 电量计与人机状态 | SW_Push |
 | SW2 | RESET | SW_SPST_TL3342 | 4. 主控最小系统 | SW_Push |
 | SW3 | BOOT | SW_SPST_TL3342 | 4. 主控最小系统 | SW_Push |
-| U1 | ESP32-S3-WROOM-1-N16R8 | ESP32-S3-WROOM-1 | 4. 主控最小系统 | ESP32-S3-WROOM-1-N8R8 |
+| U1 | ESP32-S3-WROOM-1-N16R8 | ESP32-S3-WROOM-1 | 4. 主控最小系统 | ESP32-S3-WROOM-1-N16R8 |
 | U2 | TPS54331 | SO-8 PowerPAD (DDA) | 2. 2S 电池输入与 5V 降压 | TPS54331 |
 | U3 | AMS1117-3.3 | SOT-223-3 Tab=VOUT | 3. 3V3 LDO | AMS1117-3.3 |
 | U4 | ES8311 | QFN-20-1EP_3x3mm_P0.5mm_EP1.7x1.7mm | 5. 音频 | ES8311 |
@@ -91,22 +91,22 @@
 | AMS1117-3.3 | AMS1117-3.3 | SOT-223-3 Tab=VOUT | 1 | U3 |
 | C | 0.1uF | C_0603 | 9 | C6, C7, C12, C23, C24, C25, C27, C28, C31 |
 | C | 10nF | C_0603 | 1 | C34 |
-| C | 10uF | C_0603 | 5 | C1, C8, C11, C26, C36 |
-| C | 10uF | C_0805 | 1 | C3 |
+| C | 10uF | C_0603 | 4 | C1, C8, C11, C26 |
+| C | 10uF | C_0805 | 2 | C3, C36 |
 | C | 1uF | C_0603 | 12 | C10, C13, C14, C15, C16, C17, C18, C19, C20, C21, C22, C30 |
 | C | 22uF | C_0805 | 2 | C5, C9 |
-| C | 22uF tantalum | C_0603 | 1 | C37 |
+| C | 22uF tantalum | Tantalum B (3528) | 1 | C37 |
 | C | 39pF | C_0603 | 1 | C33 |
 | C | 4.7nF | C_0603 | 1 | C32 |
 | C | 4.7uF | C_0603 | 1 | C2 |
 | ES8311 | ES8311 | QFN-20-1EP_3x3mm_P0.5mm_EP1.7x1.7mm | 1 | U4 |
-| ESP32-S3-WROOM-1-N8R8 | ESP32-S3-WROOM-1-N16R8 | ESP32-S3-WROOM-1 | 1 | U1 |
+| ESP32-S3-WROOM-1-N16R8 | ESP32-S3-WROOM-1-N16R8 | ESP32-S3-WROOM-1 | 1 | U1 |
 | Electret | ELECTRET | TerminalBlock_bornier-2_P5.08mm | 1 | MK1 |
-| HDR16 | BOARD_LINK | PinHeader_2x16_P2.54mm_Vertical | 1 | J3 |
-| HDR16 | OV5640 | PinHeader_2x16_P2.54mm_Vertical | 1 | J5 |
+| HDR16 | BOARD_LINK | PinHeader_2x08_P2.54mm_Vertical | 1 | J3 |
+| HDR16 | OV5640 | PinHeader_2x08_P2.54mm_Vertical | 1 | J5 |
 | HDR2 | BATTERY | PinHeader_1x02_P2.54mm_Vertical | 1 | J2 |
 | HDR2 | SPK | PinHeader_1x02_P2.54mm_Vertical | 1 | J6 |
-| HDR8 | GC9A01 | PinHeader_2x08_P2.54mm_Vertical | 1 | J4 |
+| HDR8 | GC9A01 | PinHeader_1x08_P2.54mm_Vertical | 1 | J4 |
 | L | 6.8uH | L_4x4mm | 1 | L2 |
 | LED | GREEN | LED_0603 | 1 | LED1 |
 | MAX17048 | MAX17049 | WDFN-8-1EP_2x3mm_P0.5mm_EP0.4x1.6mm | 1 | U8 |
@@ -129,7 +129,7 @@
 | SW_Push | RESET | SW_SPST_TL3342 | 1 | SW2 |
 | SW_Push | TILT | SW_SPST_TL3342 | 1 | SW1 |
 | TPS54331 | TPS54331 | SO-8 PowerPAD (DDA) | 1 | U2 |
-| TVS | PESD5V0 | D_SMA | 1 | D1 |
+| TVS | PESD5V0 | D_SOD-323 | 1 | D1 |
 | USBLC6-2SC6 | USBLC6-2SC6 | SOT-23-6 | 1 | U7 |
 | USB_C_16P | USB-C | USB_C_Receptacle_HRO_TYPE-C-31-M-12 | 1 | J1 |
 
@@ -140,6 +140,7 @@
 | C40 | 1uF | C_0603 | 1. 板间连接与本地 3V3 电源 | C |
 | C41 | 1uF | C_0603 | 1. 板间连接与本地 3V3 电源 | C |
 | C42 | 10uF | C_0603 | 1. 板间连接与本地 3V3 电源 | C |
+| C43 | 0.1uF | C_0603 | — | C |
 | C50 | 0.01uF | C_0603 | 3. 电机驱动 | C |
 | C51 | 2.2uF | C_0603 | 3. 电机驱动 | C |
 | C52 | 10uF | C_0603 | 3. 电机驱动 | C |
@@ -147,17 +148,17 @@
 | C54 | 0.1uF | C_0603 | 3. 电机驱动 | C |
 | C57 | 100uF | C_1206 | 1. 板间连接与本地 3V3 电源 | C |
 | C58 | 100uF | C_1206 | 1. 板间连接与本地 3V3 电源 | C |
-| D3 | P6KE6V8 | D_SMA | 3. 电机驱动 | TVS |
-| D4 | P6KE6V8 | D_SMA | 3. 电机驱动 | TVS |
-| J20 | BOARD_LINK | PinHeader_2x16_P2.54mm_Vertical | 1. 板间连接与本地 3V3 电源 | HDR16 |
+| D3 | P6KE6V8 | D_DO-15_P10.16mm | 3. 电机驱动 | TVS |
+| D4 | P6KE6V8 | D_DO-15_P10.16mm | 3. 电机驱动 | TVS |
+| J20 | BOARD_LINK | PinHeader_2x08_P2.54mm_Vertical | 1. 板间连接与本地 3V3 电源 | HDR16 |
 | J21 | MOTOR_L | PinHeader_1x02_P2.54mm_Vertical | 3. 电机驱动 | HDR2 |
 | J22 | MOTOR_R | PinHeader_1x02_P2.54mm_Vertical | 3. 电机驱动 | HDR2 |
 | J23 | SERVO1 | PinHeader_1x03_P2.54mm_Vertical | 4. 舵机输出 | HDR3 |
 | J24 | SERVO2 | PinHeader_1x03_P2.54mm_Vertical | 4. 舵机输出 | HDR3 |
 | J25 | SERVO3 | PinHeader_1x03_P2.54mm_Vertical | 4. 舵机输出 | HDR3 |
 | J26 | SERVO4 | PinHeader_1x03_P2.54mm_Vertical | 4. 舵机输出 | HDR3 |
-| R32 | 0.15 1% | R1206 | 3. 电机驱动 | R |
-| R33 | 0.15 1% | R1206 | 3. 电机驱动 | R |
+| R32 | 0.22 1% | R_1206 | 3. 电机驱动 | R |
+| R33 | 0.22 1% | R_1206 | 3. 电机驱动 | R |
 | R34 | 10k | R_0603 | 4. 舵机输出 | R |
 | R35 | 10k | R_0603 | 4. 舵机输出 | R |
 | R36 | 10k | R_0603 | 4. 舵机输出 | R |
@@ -185,13 +186,13 @@
 |---|---|---|---|---|
 | AP2112K-3.3 | AP2112K-3.3 | SOT-23-5 | 1 | U13 |
 | C | 0.01uF | C_0603 | 1 | C50 |
-| C | 0.1uF | C_0603 | 2 | C53, C54 |
+| C | 0.1uF | C_0603 | 3 | C43, C53, C54 |
 | C | 100uF | C_1206 | 2 | C57, C58 |
 | C | 10uF | C_0603 | 2 | C42, C52 |
 | C | 1uF | C_0603 | 2 | C40, C41 |
 | C | 2.2uF | C_0603 | 1 | C51 |
 | DRV8833 | DRV8833 | HTSSOP-16-1EP_4.4x5mm_P0.65mm_EP2.4x5mm | 1 | U10 |
-| HDR16 | BOARD_LINK | PinHeader_2x16_P2.54mm_Vertical | 1 | J20 |
+| HDR16 | BOARD_LINK | PinHeader_2x08_P2.54mm_Vertical | 1 | J20 |
 | HDR2 | MOTOR_L | PinHeader_1x02_P2.54mm_Vertical | 1 | J21 |
 | HDR2 | MOTOR_R | PinHeader_1x02_P2.54mm_Vertical | 1 | J22 |
 | HDR3 | SERVO1 | PinHeader_1x03_P2.54mm_Vertical | 1 | J23 |
@@ -200,7 +201,7 @@
 | HDR3 | SERVO4 | PinHeader_1x03_P2.54mm_Vertical | 1 | J26 |
 | PCA9685 | PCA9685_U_MOT | TSSOP-28_4.4x9.7mm_P0.65mm | 1 | U12 |
 | PCA9685 | PCA9685_U_SV | TSSOP-28_4.4x9.7mm_P0.65mm | 1 | U11 |
-| R | 0.15 1% | R1206 | 2 | R32, R33 |
+| R | 0.22 1% | R_1206 | 2 | R32, R33 |
 | R | 10k | R_0603 | 12 | R34, R35, R36, R37, R38, R39, R40, R41, R46, R47, R48, R49 |
 | R | 1k | R_0603 | 4 | R42, R43, R44, R45 |
-| TVS | P6KE6V8 | D_SMA | 2 | D3, D4 |
+| TVS | P6KE6V8 | D_DO-15_P10.16mm | 2 | D3, D4 |
