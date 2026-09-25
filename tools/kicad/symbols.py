@@ -195,6 +195,21 @@ SYMBOLS = {
         ("4", "EN", "R", "input"), ("5", "IN", "R", "power_in"), ("6", "NC", "R", "passive"),
     ], "MT3608"),
 
+    # TPS54331 SO-8 PowerPAD — datasheet Table 5-1 verified
+    "TPS54331": box("U", [
+        ("1", "BOOT", "L", "passive"), ("2", "VIN", "L", "power_in"),
+        ("3", "EN", "L", "input"), ("4", "SS", "L", "passive"),
+        ("5", "VFB", "R", "input"), ("6", "COMP", "R", "passive"),
+        ("7", "GND", "R", "power_in"), ("8", "PH", "R", "passive"),
+        ("9", "EPAD", "R", "power_in"),
+    ], "TPS54331"),
+
+    # AMS1117/LM1117 SOT-223 — datasheet Table 6-1 verified: 1 GND, 2 VOUT(+TAB), 3 VIN
+    "AMS1117": box("U", [
+        ("1", "GND", "L", "power_in"), ("3", "VIN", "L", "power_in"),
+        ("2", "VOUT", "R", "power_out"),
+    ], "AMS1117-3.3"),
+
     # Electret mic 2-wire
     "MIC": box("MK", [("1", "OUT", "L", "input"), ("2", "GND", "R", "power_in")], "Electret"),
 
@@ -237,6 +252,8 @@ FP_DEFAULT = {
     "USBLC6": "Package_TO_SOT_SMD:SOT-23-6",
     "PCA9685": "Package_SO:TSSOP-28_4.4x9.7mm_P0.65mm",
     "DRV8833": "Package_SO:HTSSOP-16-1EP_4.4x5mm_P0.65mm_EP2.4x5mm",
+    "TPS54331": "SO-8 PowerPAD (DDA)",
+    "AMS1117": "SOT-223-3 Tab=VOUT",
     "MT3608": "Package_TO_SOT_SMD:SOT-23-6",
     "MIC": "TerminalBlock:TerminalBlock_bornier-2_P5.08mm",
     "USB_C_16": "Connector_USB:USB_C_Receptacle_HRO_TYPE-C-31-M-12",

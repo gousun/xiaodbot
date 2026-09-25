@@ -59,7 +59,7 @@ def main():
 
     pairs = [(i, M.NETMAP[("J3", str(i))], D.NETMAP[("J20", str(i))]) for i in range(1, 17)]
     allowed = {
-        ("SYS", "VSYS"), ("GND", "GND"), ("5V", "5V"),
+        ("5V", "5V"), ("GND", "GND"),
         ("I2C_SCL", "I2C_SCL"), ("I2C_SDA", "I2C_SDA"),
         ("AMP_SD", "AMP_SD"), ("LED_K", "LED_K"),
     }
@@ -77,20 +77,22 @@ def main():
 
     # key net spot-checks (main)
     checks = [
-        (M.NETMAP[("U2", "9")], "CHG"),
-        (M.NETMAP[("U2", "7")], "PGOOD"),
-        (M.NETMAP[("U1", "15")], "CHG"),
-        (M.NETMAP[("U1", "39")], "PGOOD"),
+        (M.NETMAP[("U2", "8")], "SWB"),
+        (M.NETMAP[("U2", "5")], "FB_N"),
+        (M.NETMAP[("U8", "3")], "3V3"),
+        (M.NETMAP[("U8", "2")], "BAT"),
         (M.NETMAP[("U1", "38")], "TILT"),
         (M.NETMAP[("U1", "36")], "I2S_BCLK"),
         (M.NETMAP[("U1", "37")], "I2S_MCLK"),
         (M.NETMAP[("U1", "44" if False else "40")], "GND"),
-        (M.NETMAP[("U3", "2")], "SWB"),
-        (M.NETMAP[("U3", "6")], "BST_N"),
+        (M.NETMAP[("U2", "2")], "BAT"),
+        (M.NETMAP[("U3", "3")], "5V"),
+        (D.NETMAP[("U10", "10")], "5V"),
         (D.NETMAP[("U11", "6")], "SERVO1"),
         (D.NETMAP[("U12", "6")], "AIN1"),
         (D.NETMAP[("U10", "16")], "MA1"),
-        (D.NETMAP[("U14", "3")], "FB5"),
+        (D.NETMAP[("U13", "5")], "3V3"),
+        (D.NETMAP[("J23", "2")], "5V"),
     ]
     bad = [(got, exp) for got, exp in checks if got != exp]
     print("spot checks:", "ALL OK" if not bad else bad)

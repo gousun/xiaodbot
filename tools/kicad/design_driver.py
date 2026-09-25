@@ -5,7 +5,6 @@ BLOCKS = [
     ("link", 30, 45, 50, ["J20", "U13", "C40", "C41", "C42", "C57", "C58"]),
     ("pwm", 30, 140, 55, ["U11", "R46", "U12", "R47", "R48"]),
     ("drv", 30, 280, 50, ["U10", "R32", "R33", "C50", "C51", "C52", "R49", "C53", "C54", "D3", "D4", "J21", "J22"]),
-    ("boost", 30, 420, 50, ["U14", "L1", "D2", "R30", "R31", "C55", "C56"]),
     ("servo", 420, 140, 45, ["R34", "R35", "R36", "R37", "R42", "R43", "R44", "R45"]),
     ("pull", 420, 250, 45, ["R38", "R39", "R40", "R41"]),
     ("hdr", 420, 340, 55, ["J23", "J24", "J25", "J26"]),
@@ -32,13 +31,6 @@ PARTS = {
     "D3": ("TVS", "P6KE6V8", None), "D4": ("TVS", "P6KE6V8", None),
     "J21": ("HDR_2", "MOTOR_L", None), "J22": ("HDR_2", "MOTOR_R", None),
 
-    "U14": ("MT3608", "MT3608", None),
-    "L1": ("L", "6.8uH", None),
-    "D2": ("SCHOTTKY", "SS34", None),
-    "R30": ("R", "73.2k 1%", None), "R31": ("R", "10k 1%", None),
-    "C55": ("C", "22uF", "Capacitor_SMD:C_0805_2012Metric"),
-    "C56": ("C", "22uF", "Capacitor_SMD:C_0805_2012Metric"),
-
     "R34": ("R", "10k", None), "R35": ("R", "10k", None),
     "R36": ("R", "10k", None), "R37": ("R", "10k", None),
     "R42": ("R", "1k", None), "R43": ("R", "1k", None),
@@ -49,7 +41,9 @@ PARTS = {
     "J25": ("HDR_3", "SERVO3", None), "J26": ("HDR_3", "SERVO4", None),
 }
 
-GND, V3, VSYS, S5 = "GND", "3V3", "VSYS", "5V"
+# 2S architecture: the old VSYS rail is gone; driver input rail IS 5V (from main board).
+# Keep the alias name VSYS to minimize churn, but its value is now "5V".
+GND, V3, VSYS, S5 = "GND", "3V3", "5V", "5V"
 
 NETMAP = {
     # connector (mirrors J3 on main board)
@@ -120,16 +114,6 @@ NETMAP = {
     ("J21", "1"): "MA1", ("J21", "2"): "MA2",
     ("J22", "1"): "MB1", ("J22", "2"): "MB2",
 
-    # boost 5V
-    ("U14", "1"): "SW5", ("U14", "2"): GND, ("U14", "3"): "FB5",
-    ("U14", "4"): VSYS, ("U14", "5"): VSYS, ("U14", "6"): "NC_U14_6",
-    ("L1", "1"): VSYS, ("L1", "2"): "SW5",
-    ("D2", "1"): "SW5", ("D2", "2"): S5,   # A=SW5, K=5V
-    ("R30", "1"): S5, ("R30", "2"): "FB5",
-    ("R31", "1"): "FB5", ("R31", "2"): GND,
-    ("C55", "1"): VSYS, ("C55", "2"): GND,
-    ("C56", "1"): S5, ("C56", "2"): GND,
-
     # servo channel resistors
     ("R34", "1"): "SERVO1", ("R34", "2"): V3,
     ("R35", "1"): "SERVO2", ("R35", "2"): V3,
@@ -151,7 +135,7 @@ NETMAP = {
 
 NC = {
     ("J20", "12"), ("J20", "15"), ("J20", "16"),
-    ("U13", "4"), ("U14", "6"),
+    ("U13", "4"),
     ("U11", "11"), ("U11", "12"), ("U11", "13"),
     ("U11", "15"), ("U11", "16"), ("U11", "17"), ("U11", "18"),
     ("U11", "19"), ("U11", "20"), ("U11", "21"), ("U11", "22"),
