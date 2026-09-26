@@ -129,10 +129,10 @@ J1 为 Type-C 符号（A/B 行编号）。
 | 19 | IO11 | CAM_PWDN |
 | 20 | IO12 | LCD_SCK |
 | 21 | IO13 | LCD_MOSI |
-| 22 | IO14 | LCD_CS |
+| 22 | IO14 | （NC 不接） |
 | 23 | IO21 | LCD_DC |
-| 24 | IO47 | LCD_BL |
-| 25 | IO48 | SPARE48 |
+| 24 | IO47 | I2S_BCLK |
+| 25 | IO48 | I2S_MCLK |
 | 26 | IO45 | （NC 不接） |
 | 27 | IO0 | BOOT |
 | 28 | IO35 | （NC 不接） |
@@ -143,8 +143,8 @@ J1 为 Type-C 符号（A/B 行编号）。
 | 33 | IO40 | I2C_SDA |
 | 34 | IO41 | I2S_DSDIN |
 | 35 | IO42 | I2S_ASDOUT |
-| 36 | IO44 | I2S_BCLK |
-| 37 | IO43 | I2S_MCLK |
+| 36 | IO44 | （NC 不接） |
+| 37 | IO43 | （NC 不接） |
 | 38 | IO2 | TILT |
 | 39 | IO1 | （NC 不接） |
 | 40 | GND | GND |
@@ -413,9 +413,9 @@ J1 为 Type-C 符号（A/B 行编号）。
 
 **本模块阻容/小件速查**：C13=1uF, C14=1uF, C15=1uF, C16=1uF, C17=1uF, R52=2.2k, C18=1uF, C19=1uF, C20=1uF, C21=1uF, C22=1uF, C23=0.1uF, C24=0.1uF, C25=0.1uF, R20=100k, R21=10k, C26=10uF, C27=0.1uF
 
-### 5. 显示 GC9A01（含背光驱动与复位 RC）
+### 5. 显示 GC9A01（7 脚模块只接 6 线 + 复位 RC；T12：CS 板上接地、背光常亮）
 
-#### J4 — HDR8（值：GC9A01）
+#### J4 — HDR6（值：GC9A01）
 
 | 引脚 | 引脚名 | 连接到（网络） |
 |---|---|---|
@@ -425,8 +425,8 @@ J1 为 Type-C 符号（A/B 行编号）。
 | 4 | 4 | LCD_MOSI |
 | 5 | 5 | LCD_RES |
 | 6 | 6 | LCD_DC |
-| 7 | 7 | LCD_CS |
-| 8 | 8 | BLK |
+
+> 模块侧 7 脚中的 BLK 悬空（背光常亮）；模块无 CS 脚（板上已接地）。
 
 #### R22 — R（值：10k）
 
@@ -442,22 +442,7 @@ J1 为 Type-C 符号（A/B 行编号）。
 | 1 |  | LCD_RES |
 | 2 |  | GND |
 
-#### Q1 — MMBT3904（值：MMBT3904）
-
-| 引脚 | 引脚名 | 连接到（网络） |
-|---|---|---|
-| 1 | B | BL_DRV |
-| 2 | E | GND |
-| 3 | C | BLK |
-
-#### R18 — R（值：1k）
-
-| 引脚 | 引脚名 | 连接到（网络） |
-|---|---|---|
-| 1 |  | LCD_BL |
-| 2 |  | BL_DRV |
-
-**本模块阻容/小件速查**：R22=10k, C30=1uF, R18=1k
+**本模块阻容/小件速查**：R22=10k, C30=1uF
 
 ### 6. 摄像头 OV5640（含 PWDN 下拉）
 
@@ -576,8 +561,6 @@ J1 为 Type-C 符号（A/B 行编号）。
 | AMP_INN | C17.2, U5.4 IN- |
 | AMP_INP | C16.2, U5.3 IN+ |
 | AMP_SD | J3.13 13, Q2.1 B, R21.1 |
-| BLK | J4.8 8, Q1.3 C |
-| BL_DRV | Q1.1 B, R18.2 |
 | BOOT | R13.1, SW3.1 A, U1.27 IO0 |
 | CAM_D0 | J5.1 1, U1.4 IO4 |
 | CAM_D1 | J5.2 2, U1.5 IO5 |
@@ -596,16 +579,14 @@ J1 为 Type-C 符号（A/B 行编号）。
 | CC2 | J1.B5(CC2), R17.1 |
 | CVREF | C13.1, U4.14 DACVREF |
 | EN | C10.1, R12.1, SW2.1 A, U1.3 EN |
-| GND | C1.2, C10.2, C11.2, C12.2, C13.2, C14.2, C15.2, C19.2, C2.2, C20.2, C21.2, C22.2, C23.2, C24.2, C25.2, C26.2, C27.2, C28.2, C30.2, C31.2, C36.2, C37.2, D1.2 K, J1.A1(GND), J1.A12(GND), J1.B1(GND), J1.B12(GND), J3.10 10, J3.2 2, J3.4 4, J3.6 6, J3.8 8, J4.2 2, J5.16 16, MK1.2 GND, Q1.2 E, R16.2, R17.2, R19.2, R20.2, SW1.2 B, SW2.2 B, SW3.2 B, U1.1 GND, U1.40 GND, U1.41 EPAD, U3.1 GND, U4.10 AGND, U4.20 CE, U4.21 EPAD, U4.5 DGND, U5.7 GND, U7.2 GND |
+| GND | C1.2, C10.2, C11.2, C12.2, C13.2, C14.2, C15.2, C19.2, C2.2, C20.2, C21.2, C22.2, C23.2, C24.2, C25.2, C26.2, C27.2, C28.2, C30.2, C31.2, C36.2, C37.2, D1.2 K, J1.A1(GND), J1.A12(GND), J1.B1(GND), J1.B12(GND), J3.10 10, J3.2 2, J3.4 4, J3.6 6, J3.8 8, J4.2 2, J5.16 16, MK1.2 GND, R16.2, R17.2, R19.2, R20.2, SW1.2 B, SW2.2 B, SW3.2 B, U1.1 GND, U1.40 GND, U1.41 EPAD, U3.1 GND, U4.10 AGND, U4.20 CE, U4.21 EPAD, U4.5 DGND, U5.7 GND, U7.2 GND |
 | I2C_SCL | J3.7 7, J5.14 14, R9.1, U1.32 IO39, U4.1 CCLK |
 | I2C_SDA | J3.9 9, J5.13 13, R10.1, U1.33 IO40, U4.19 CDATA |
 | I2S_ASDOUT | U1.35 IO42, U4.7 ASDOUT |
-| I2S_BCLK | U1.36 IO44, U4.6 SCLK |
+| I2S_BCLK | U1.24 IO47, U4.6 SCLK |
 | I2S_DSDIN | U1.34 IO41, U4.9 DSDIN |
 | I2S_LRCK | U1.31 IO38, U4.8 LRCK |
-| I2S_MCLK | U1.37 IO43, U4.2 MCLK |
-| LCD_BL | R18.1, U1.24 IO47 |
-| LCD_CS | J4.7 7, U1.22 IO14 |
+| I2S_MCLK | U1.25 IO48, U4.2 MCLK |
 | LCD_DC | J4.6 6, U1.23 IO21 |
 | LCD_MOSI | J4.4 4, U1.21 IO13 |
 | LCD_RES | C30.1, J4.5 5, R22.2 |
@@ -620,7 +601,6 @@ J1 为 Type-C 符号（A/B 行编号）。
 | ON1 | C17.1, U4.13 OUTN |
 | OP1 | C16.1, U4.12 OUTP |
 | SD_PIN | Q2.3 C, R20.1, U5.1 ~SD |
-| SPARE48 | U1.25 IO48 |
 | SPK_A | J6.1 1, U5.5 OUT+ |
 | SPK_B | J6.2 2, U5.8 OUT- |
 | TILT | C31.1, R11.1, SW1.1 A, U1.38 IO2 |
