@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_check.h"
 #include "driver/i2c.h"
+#include "driver/gpio.h"
 #include "driver/i2s_std.h"
 #include "es8311.h"
 
@@ -120,6 +121,36 @@ static void i2c_scan_both(void)
     }
 }
 
+/* 扫描失败后采样引脚电平：200/200=被拉高(有上拉/空闲)，0=被拉低(短地或器件拉住)，
+   中间值=悬空(缺上拉)。给硬件排查用。 */
+static void i2c_pin_diag(void)
+{
+    gpio_config_t in = {
+        .pin_bit_mask = (1ULL << PIN_ES8311_SDA) | (1ULL << PIN_ES8311_SCL),
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&in);
+
+    int sda_hi = 0, scl_hi = 0;
+    for (int i = 0; i < 200; i++) {
+        if (gpio_get_level(PIN_ES8311_SDA)) sda_hi++;
+        if (gpio_get_level(PIN_ES8311_SCL)) scl_hi++;
+        for (volatile int d = 0; d < 200; d++) { }
+    }
+    ESP_LOGW(TAG, "pin diag: SDA(GPIO%d) high %d/200, SCL(GPIO%d) high %d/200",
+             PIN_ES8311_SDA, sda_hi, PIN_ES8311_SCL, scl_hi);
+    if (sda_hi >= 199 && scl_hi >= 199) {
+        ESP_LOGW(TAG, "pin diag: 两线均空闲高电平 -> 上拉正常，但无设备应答（检查接线/地址/供电）");
+    } else if (sda_hi == 0 || scl_hi == 0) {
+        ESP_LOGW(TAG, "pin diag: 有引脚被拉低 -> 检查是否接错到 GND 或器件未上电");
+    } else {
+        ESP_LOGW(TAG, "pin diag: 电平抖动 -> 总线悬空，缺上拉电阻或线未接好");
+    }
+}
+
 esp_err_t app_audio_init(void)
 {
     ESP_RETURN_ON_ERROR(codec_i2c_init(), TAG, "codec i2c");
@@ -138,6 +169,7 @@ esp_err_t app_audio_init(void)
     if (init_err != ESP_OK) {
         /* 诊断：总线上到底有谁应答（OLED 口 I2C_NUM_0 的驱动已由 UI 装好） */
         i2c_scan_both();
+        i2c_pin_diag();
         ESP_RETURN_ON_ERROR(init_err, TAG, "es8311_init");
     }
     es8311_microphone_config(s_codec, false);
