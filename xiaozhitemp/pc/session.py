@@ -1,0 +1,247 @@
+"""Per-device session state machine (S2.7).
+
+Receives PCM frames while LISTENING; on ``listen.stop`` runs
+ASR -> LLM (streaming) -> TTS and relays protocol frames:
+
+    stt -> llm.delta* -> tts.start -> binary PCM* -> tts.end -> llm.done
+
+Order follows S2.7 of the spec verbatim (``llm.done`` is sent after
+``tts.end``).  ASR / LLM / TTS are injected callables so unit tests can use
+fakes without any third-party dependency.
+
+Interfaces (all injected, nothing imported from adapter modules):
+
+* ``asr(audio: bytes) -> str``
+    Sync callable.  Called in a worker thread.  ``audio`` is the raw
+    PCM bytes captured for this utterance (PCM s16le, 16 kHz mono).
+* ``llm(text: str) -> AsyncIterator[str]``
+    Async-generator function yielding text deltas.
+* ``tts(text: str) -> Awaitable[bytes]``
+    Async callable returning full PCM s16le mono 16 kHz bytes.  The session
+    slices it into binary frames.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import AsyncIterator, Awaitable, Callable, Optional
+
+import protocol
+
+log = logging.getLogger("xiaozhi.session")
+
+SendText = Callable[[str], Awaitable[None]]
+SendBinary = Callable[[bytes], Awaitable[None]]
+AsrFn = Callable[[bytes], str]
+LlmFn = Callable[[str], AsyncIterator[str]]
+TtsFn = Callable[[str], Awaitable[bytes]]
+
+# binary frame size in bytes (1024 samples * 2 bytes, matches S2.3 frame size)
+DEFAULT_PCM_CHUNK = 2048
+
+
+class DeviceSession:
+    """One connected device.  Not thread-safe; drive it from the event loop."""
+
+    def __init__(
+        self,
+        send_text: SendText,
+        send_binary: SendBinary,
+        asr: AsrFn,
+        llm: LlmFn,
+        tts: TtsFn,
+        device_id: str = "",
+        pcm_chunk: int = DEFAULT_PCM_CHUNK,
+    ) -> None:
+        self._send_text = send_text
+        self._send_binary = send_binary
+        self._asr = asr
+        self._llm = llm
+        self._tts = tts
+        self.device_id = device_id
+        self.pcm_chunk = max(2, int(pcm_chunk))
+        self._pcm_buf = bytearray()
+        self._listening = False
+        self._ready = False
+        self._pipeline_lock = asyncio.Lock()
+
+    # ------------------------------------------------------------------ state
+    @property
+    def ready(self) -> bool:
+        return self._ready
+
+    @property
+    def listening(self) -> bool:
+        return self._listening
+
+    @property
+    def captured_bytes(self) -> int:
+        return len(self._pcm_buf)
+
+    # --------------------------------------------------------------- inbound
+    async def on_text(self, raw: str | bytes) -> None:
+        try:
+            msg = protocol.decode_message(raw)
+        except protocol.ProtocolError as exc:
+            log.warning("bad text frame: %s", exc)
+            await self._send_text(
+                protocol.make_error(protocol.ERR_PROTOCOL, str(exc))
+            )
+            return
+
+        msg_type = msg[protocol.FIELD_TYPE]
+        try:
+            if msg_type == protocol.TYPE_HELLO:
+                await self._on_hello(msg)
+            elif msg_type == protocol.TYPE_LISTEN_START:
+                await self._on_listen_start()
+            elif msg_type == protocol.TYPE_LISTEN_STOP:
+                await self._on_listen_stop(msg)
+            else:
+                await self._send_text(
+                    protocol.make_error(
+                        protocol.ERR_PROTOCOL,
+                        f"unexpected message type from device: {msg_type}",
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001 - relay and stay alive
+            log.exception("session handler error")
+            await self._send_text(
+                protocol.make_error(protocol.ERR_PROTOCOL, f"internal error: {exc}")
+            )
+
+    async def on_binary(self, data: bytes) -> None:
+        if not self._listening:
+            return  # half-duplex / stray frame: drop (S2.5)
+        self._pcm_buf.extend(data)
+
+    # -------------------------------------------------------------- handlers
+    async def _on_hello(self, msg: dict) -> None:
+        self.device_id = str(msg.get(protocol.FIELD_DEVICE_ID, "") or "")
+        proto = msg.get(protocol.FIELD_PROTO)
+        if proto != protocol.PROTO_VERSION:
+            await self._send_text(
+                protocol.make_error(
+                    protocol.ERR_PROTOCOL,
+                    f"unsupported proto {proto!r}, expected {protocol.PROTO_VERSION}",
+                )
+            )
+            return
+        self._ready = True
+        self._listening = False
+        self._pcm_buf.clear()
+        await self._send_text(protocol.make_ready())
+
+    async def _on_listen_start(self) -> None:
+        if not self._ready:
+            await self._send_text(
+                protocol.make_error(protocol.ERR_PROTOCOL, "hello required first")
+            )
+            return
+        self._listening = True
+        self._pcm_buf.clear()
+
+    async def _on_listen_stop(self, msg: dict) -> None:
+        if not self._ready:
+            await self._send_text(
+                protocol.make_error(protocol.ERR_PROTOCOL, "hello required first")
+            )
+            return
+        reason = msg.get(protocol.FIELD_REASON)
+        if reason not in protocol.REASONS:
+            await self._send_text(
+                protocol.make_error(
+                    protocol.ERR_PROTOCOL, f"invalid listen.stop reason: {reason!r}"
+                )
+            )
+            return
+        self._listening = False
+        audio = bytes(self._pcm_buf)
+        self._pcm_buf.clear()
+        async with self._pipeline_lock:
+            await self._run_pipeline(audio)
+
+    # -------------------------------------------------------- text injection
+    async def inject_text(self, text: str) -> None:
+        """Console text injection: equivalent to one ASR result, goes to LLM.
+
+        Per S2.7 the injected string is treated exactly like ASR output (the
+        ``stt`` frame is still sent so the OLED can show it, S2.5 line 2).
+        """
+        if not self._ready:
+            raise RuntimeError("device not ready (hello/ready not completed)")
+        async with self._pipeline_lock:
+            await self._run_pipeline(None, asr_text=text)
+
+    # --------------------------------------------------------------- pipeline
+    async def _run_pipeline(
+        self,
+        audio: Optional[bytes],
+        asr_text: Optional[str] = None,
+    ) -> None:
+        """ASR -> stt -> llm.delta* -> tts.start/pcm/tts.end -> llm.done."""
+        # --- ASR ---
+        if asr_text is None:
+            assert audio is not None
+            try:
+                raw_text = await asyncio.to_thread(self._asr, audio)
+            except Exception as exc:  # noqa: BLE001
+                log.exception("ASR failed")
+                await self._send_text(
+                    protocol.make_error(protocol.ERR_ASR, f"ASR failed: {exc}")
+                )
+                return
+            asr_text = raw_text if raw_text is not None else ""
+
+        display = asr_text if asr_text.strip() else ""
+        await self._send_text(protocol.make_stt(display))
+        if not asr_text.strip():
+            # S2.8: empty ASR -> stt "" + error:code=empty_asr, back to IDLE
+            await self._send_text(
+                protocol.make_error(
+                    protocol.ERR_EMPTY_ASR, "speech recognition returned empty text"
+                )
+            )
+            return
+
+        # --- LLM (streaming) ---
+        full_parts: list[str] = []
+        try:
+            async for delta in self._llm(asr_text):
+                if not delta:
+                    continue
+                full_parts.append(delta)
+                await self._send_text(protocol.make_llm_delta(delta))
+        except Exception as exc:  # noqa: BLE001
+            log.exception("LLM failed")
+            await self._send_text(
+                protocol.make_error(protocol.ERR_LLM, f"LLM failed: {exc}")
+            )
+            return
+        full_text = "".join(full_parts)
+
+        # --- TTS ---
+        try:
+            pcm = await self._tts(full_text)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("TTS failed")
+            await self._send_text(
+                protocol.make_error(protocol.ERR_TTS, f"TTS failed: {exc}")
+            )
+            return
+        if pcm is None:
+            pcm = b""
+
+        await self._send_text(
+            protocol.make_tts_start(
+                sample_rate=protocol.DEFAULT_SAMPLE_RATE,
+                format=protocol.FMT_PCM_S16LE,
+            )
+        )
+        if pcm:
+            for off in range(0, len(pcm), self.pcm_chunk):
+                await self._send_binary(pcm[off : off + self.pcm_chunk])
+        await self._send_text(protocol.make_tts_end())
+        # S2.7: llm.done is sent after tts.end
+        await self._send_text(protocol.make_llm_done(full_text))

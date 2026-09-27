@@ -1,0 +1,16 @@
+# build outputs
+build/
+**/build/
+__pycache__/
+*.pyc
+
+# generated ESP-IDF config (defaults 以 sdkconfig.defaults 为准)
+sdkconfig
+sdkconfig.old
+
+# local secrets / runtime config
+pc/config.json
+
+# editor / tooling
+.vscode/
+.idea/

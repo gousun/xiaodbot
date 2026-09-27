@@ -1,0 +1,48 @@
+# 小智本地语音 · PC 桥接
+
+局域网 WebSocket 桥接：设备（ESP32-S3）上传 PCM，PC 做本地 ASR，再调云端 LLM / TTS，把语音回传播放。协议见 `docs/compose/spec/xiaozhi-local-voice.md` [S2.4]。
+
+## 安装
+
+```powershell
+cd pc
+pip install -r requirements.txt        # 运行必需（websockets）
+pip install faster-whisper             # 本地 ASR（可选）
+pip install openai                     # LLM / TTS 客户端（可选，缺省走 urllib）
+pip install edge-tts                   # 备选 TTS（还需系统安装 ffmpeg）
+```
+
+单测零第三方依赖，不需要安装以上任何包。
+
+## 配置
+
+```powershell
+Copy-Item config.example.json config.json
+# 编辑 config.json：填入 LLM base_url / api_key / model，
+# 以及 TTS（provider=openai 或 edge）与 ASR（model_size / language）
+```
+
+## 运行
+
+```powershell
+python bridge.py            # 默认读 ./config.json
+python bridge.py my.json    # 或指定配置
+```
+
+启动后打印本机局域网 IP，把它写进 `device/main/board_config.h` 的 `PC_HOST`。服务监听 `0.0.0.0:8765`。
+
+## 文本注入
+
+控制台输入一行文本并回车 = 一次 ASR 结果，直接进入 LLM 管线（跳过 ASR，仍会发 `stt` 给设备显示）。无设备连接时忽略。
+
+## 测试
+
+```powershell
+cd pc
+python -m unittest discover -s tests -v
+```
+
+## 备注
+
+- edge-tts 输出 MP3，必须用 **ffmpeg** 转成 16 kHz 单声道 s16le PCM；未装 ffmpeg 时 `EdgeTTS` 报错提示。
+- 适配器全部 lazy import：依赖未安装时服务仍可启动，仅在对应调用时报清晰错误。

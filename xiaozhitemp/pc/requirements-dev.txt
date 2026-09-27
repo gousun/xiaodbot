@@ -1,0 +1,4 @@
+# Test dependencies: none.
+# The unit tests use only the Python standard library (unittest + asyncio)
+# and inject fakes for ASR/LLM/TTS — they must not import faster_whisper,
+# openai, websockets, or other heavy packages.

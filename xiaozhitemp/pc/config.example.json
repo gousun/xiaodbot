@@ -1,0 +1,31 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8765
+  },
+  "llm": {
+    "base_url": "https://api.openai.com/v1",
+    "api_key": "sk-REPLACE_ME",
+    "model": "gpt-4o-mini",
+    "temperature": 0.7,
+    "max_tokens": null,
+    "system_prompt": "你是一个亲切的桌面语音助手，回答简短口语化。"
+  },
+  "tts": {
+    "provider": "openai",
+    "base_url": "https://api.openai.com/v1",
+    "api_key": "sk-REPLACE_ME",
+    "model": "tts-1",
+    "voice": "alloy",
+    "speed": 1.0,
+    "response_format": "wav"
+  },
+  "asr": {
+    "model_size": "small",
+    "language": "zh",
+    "device": "auto",
+    "compute_type": null,
+    "beam_size": 1,
+    "vad_filter": true
+  }
+}
