@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import AsyncIterator, Awaitable, Callable, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 import protocol
 
@@ -36,6 +36,7 @@ SendBinary = Callable[[bytes], Awaitable[None]]
 AsrFn = Callable[[bytes], str]
 LlmFn = Callable[[str], AsyncIterator[str]]
 TtsFn = Callable[[str], Awaitable[bytes]]
+EventFn = Callable[[str, dict], None]
 
 # binary frame size in bytes (1024 samples * 2 bytes, matches S2.3 frame size)
 DEFAULT_PCM_CHUNK = 2048
@@ -53,6 +54,7 @@ class DeviceSession:
         tts: TtsFn,
         device_id: str = "",
         pcm_chunk: int = DEFAULT_PCM_CHUNK,
+        on_event: Optional[EventFn] = None,
     ) -> None:
         self._send_text = send_text
         self._send_binary = send_binary
@@ -65,6 +67,18 @@ class DeviceSession:
         self._listening = False
         self._ready = False
         self._pipeline_lock = asyncio.Lock()
+        self._on_event = on_event
+
+    def _emit(self, name: str, data: Optional[dict] = None) -> None:
+        if self._on_event is not None:
+            try:
+                self._on_event(name, data or {})
+            except Exception:  # noqa: BLE001 - UI hooks must not break the pipe
+                log.exception("on_event hook failed: %s", name)
+
+    async def _fail(self, code: str, message: str) -> None:
+        await self._send_text(protocol.make_error(code, message))
+        self._emit("error", {"code": code, "message": message})
 
     # ------------------------------------------------------------------ state
     @property
@@ -85,9 +99,7 @@ class DeviceSession:
             msg = protocol.decode_message(raw)
         except protocol.ProtocolError as exc:
             log.warning("bad text frame: %s", exc)
-            await self._send_text(
-                protocol.make_error(protocol.ERR_PROTOCOL, str(exc))
-            )
+            await self._fail(protocol.ERR_PROTOCOL, str(exc))
             return
 
         msg_type = msg[protocol.FIELD_TYPE]
@@ -99,17 +111,13 @@ class DeviceSession:
             elif msg_type == protocol.TYPE_LISTEN_STOP:
                 await self._on_listen_stop(msg)
             else:
-                await self._send_text(
-                    protocol.make_error(
-                        protocol.ERR_PROTOCOL,
-                        f"unexpected message type from device: {msg_type}",
-                    )
+                await self._fail(
+                    protocol.ERR_PROTOCOL,
+                    f"unexpected message type from device: {msg_type}",
                 )
         except Exception as exc:  # noqa: BLE001 - relay and stay alive
             log.exception("session handler error")
-            await self._send_text(
-                protocol.make_error(protocol.ERR_PROTOCOL, f"internal error: {exc}")
-            )
+            await self._fail(protocol.ERR_PROTOCOL, f"internal error: {exc}")
 
     async def on_binary(self, data: bytes) -> None:
         if not self._listening:
@@ -121,44 +129,39 @@ class DeviceSession:
         self.device_id = str(msg.get(protocol.FIELD_DEVICE_ID, "") or "")
         proto = msg.get(protocol.FIELD_PROTO)
         if proto != protocol.PROTO_VERSION:
-            await self._send_text(
-                protocol.make_error(
-                    protocol.ERR_PROTOCOL,
-                    f"unsupported proto {proto!r}, expected {protocol.PROTO_VERSION}",
-                )
+            await self._fail(
+                protocol.ERR_PROTOCOL,
+                f"unsupported proto {proto!r}, expected {protocol.PROTO_VERSION}",
             )
             return
         self._ready = True
         self._listening = False
         self._pcm_buf.clear()
         await self._send_text(protocol.make_ready())
+        self._emit("ready", {"device_id": self.device_id})
 
     async def _on_listen_start(self) -> None:
         if not self._ready:
-            await self._send_text(
-                protocol.make_error(protocol.ERR_PROTOCOL, "hello required first")
-            )
+            await self._fail(protocol.ERR_PROTOCOL, "hello required first")
             return
         self._listening = True
         self._pcm_buf.clear()
+        self._emit("listen_start", {})
 
     async def _on_listen_stop(self, msg: dict) -> None:
         if not self._ready:
-            await self._send_text(
-                protocol.make_error(protocol.ERR_PROTOCOL, "hello required first")
-            )
+            await self._fail(protocol.ERR_PROTOCOL, "hello required first")
             return
         reason = msg.get(protocol.FIELD_REASON)
         if reason not in protocol.REASONS:
-            await self._send_text(
-                protocol.make_error(
-                    protocol.ERR_PROTOCOL, f"invalid listen.stop reason: {reason!r}"
-                )
+            await self._fail(
+                protocol.ERR_PROTOCOL, f"invalid listen.stop reason: {reason!r}"
             )
             return
         self._listening = False
         audio = bytes(self._pcm_buf)
         self._pcm_buf.clear()
+        self._emit("listen_stop", {"reason": reason, "bytes": len(audio)})
         async with self._pipeline_lock:
             await self._run_pipeline(audio)
 
@@ -188,20 +191,17 @@ class DeviceSession:
                 raw_text = await asyncio.to_thread(self._asr, audio)
             except Exception as exc:  # noqa: BLE001
                 log.exception("ASR failed")
-                await self._send_text(
-                    protocol.make_error(protocol.ERR_ASR, f"ASR failed: {exc}")
-                )
+                await self._fail(protocol.ERR_ASR, f"ASR failed: {exc}")
                 return
             asr_text = raw_text if raw_text is not None else ""
 
         display = asr_text if asr_text.strip() else ""
         await self._send_text(protocol.make_stt(display))
+        self._emit("stt", {"text": display})
         if not asr_text.strip():
             # S2.8: empty ASR -> stt "" + error:code=empty_asr, back to IDLE
-            await self._send_text(
-                protocol.make_error(
-                    protocol.ERR_EMPTY_ASR, "speech recognition returned empty text"
-                )
+            await self._fail(
+                protocol.ERR_EMPTY_ASR, "speech recognition returned empty text"
             )
             return
 
@@ -215,9 +215,7 @@ class DeviceSession:
                 await self._send_text(protocol.make_llm_delta(delta))
         except Exception as exc:  # noqa: BLE001
             log.exception("LLM failed")
-            await self._send_text(
-                protocol.make_error(protocol.ERR_LLM, f"LLM failed: {exc}")
-            )
+            await self._fail(protocol.ERR_LLM, f"LLM failed: {exc}")
             return
         full_text = "".join(full_parts)
 
@@ -226,9 +224,7 @@ class DeviceSession:
             pcm = await self._tts(full_text)
         except Exception as exc:  # noqa: BLE001
             log.exception("TTS failed")
-            await self._send_text(
-                protocol.make_error(protocol.ERR_TTS, f"TTS failed: {exc}")
-            )
+            await self._fail(protocol.ERR_TTS, f"TTS failed: {exc}")
             return
         if pcm is None:
             pcm = b""
@@ -239,9 +235,12 @@ class DeviceSession:
                 format=protocol.FMT_PCM_S16LE,
             )
         )
+        self._emit("tts_start", {})
         if pcm:
             for off in range(0, len(pcm), self.pcm_chunk):
                 await self._send_binary(pcm[off : off + self.pcm_chunk])
         await self._send_text(protocol.make_tts_end())
+        self._emit("tts_end", {})
         # S2.7: llm.done is sent after tts.end
         await self._send_text(protocol.make_llm_done(full_text))
+        self._emit("llm_done", {"text": full_text})

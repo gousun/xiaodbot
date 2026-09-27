@@ -24,6 +24,14 @@ Copy-Item config.example.json config.json
 
 ## 运行
 
+**推荐：图形界面 + 一键启动**
+
+- 双击 `一键启动.bat`：自动装依赖（缺 `websockets` 时）、创建 `config.json`（若不存在）、打开界面并启动服务。
+- 界面包含：服务/设备连接状态、对话与错误日志、底部输入框（回车=文本注入）、「打开配置」按钮、「停止/启动服务」按钮。
+- 也可手动：`python ui.py`。
+
+**命令行（无界面）**
+
 ```powershell
 python bridge.py            # 默认读 ./config.json
 python bridge.py my.json    # 或指定配置
@@ -33,7 +41,7 @@ python bridge.py my.json    # 或指定配置
 
 ## 文本注入
 
-控制台输入一行文本并回车 = 一次 ASR 结果，直接进入 LLM 管线（跳过 ASR，仍会发 `stt` 给设备显示）。无设备连接时忽略。
+界面输入框（或命令行控制台）输入一行文本并回车 = 一次 ASR 结果，直接进入 LLM 管线（跳过 ASR，仍会发 `stt` 给设备显示）。无设备连接时忽略。
 
 ## 测试
 

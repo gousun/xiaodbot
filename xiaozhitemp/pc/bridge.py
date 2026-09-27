@@ -61,8 +61,11 @@ def load_config(path: Path) -> dict[str, Any]:
 
 
 class Bridge:
-    def __init__(self, config: dict[str, Any]) -> None:
+    def __init__(
+        self, config: dict[str, Any], on_event: Any = None
+    ) -> None:
         self.config = config
+        self.on_event = on_event  # (name: str, data: dict) -> None, UI hooks
         llm_cfg = config.get("llm") or {}
         asr_cfg = config.get("asr") or {}
         tts_cfg = config.get("tts") or {}
@@ -88,6 +91,14 @@ class Bridge:
         self.tts = build_tts(tts_cfg)
         self.sessions: set[DeviceSession] = set()
 
+    def _emit(self, name: str, data: dict | None = None) -> None:
+        if self.on_event is None:
+            return
+        try:
+            self.on_event(name, data or {})
+        except Exception:  # noqa: BLE001 - UI hooks must not break the bridge
+            log.exception("on_event hook failed: %s", name)
+
     # ------------------------------------------------------------- ws handler
     async def _handler(self, websocket: Any, *args: Any) -> None:
         async def send_text(data: str) -> None:
@@ -102,10 +113,12 @@ class Bridge:
             asr=self.asr,
             llm=self.llm,
             tts=self.tts,
+            on_event=self.on_event,
         )
         self.sessions.add(session)
         peer = getattr(websocket, "remote_address", None)
         log.info("device connected: %s", peer)
+        self._emit("device_connected", {"peer": str(peer)})
         try:
             async for message in websocket:
                 if isinstance(message, (bytes, bytearray)):
@@ -117,6 +130,7 @@ class Bridge:
         finally:
             self.sessions.discard(session)
             log.info("device disconnected: %s", peer)
+            self._emit("device_disconnected", {"peer": str(peer)})
 
     async def inject_line(self, text: str) -> None:
         targets = list(self.sessions)
@@ -143,16 +157,18 @@ class Bridge:
             if text:
                 await self.inject_line(text)
 
-    async def run(self) -> None:
+    async def run(self, stdin: bool = True) -> None:
         ip = get_lan_ip()
         print(f"[bridge] listening on ws://{ip}:{self.port}  (bind {self.host}:{self.port})")
         print(f"[bridge] set PC_HOST={ip} in device/main/board_config.h before flashing")
+        self._emit("server_started", {"ip": ip, "port": self.port, "bind": self.host})
         async with _ws_serve(self._handler, self.host, self.port):
-            stdin_task = asyncio.create_task(self._stdin_loop())
+            stdin_task = asyncio.create_task(self._stdin_loop()) if stdin else None
             try:
                 await asyncio.Future()  # run forever
             finally:
-                stdin_task.cancel()
+                if stdin_task is not None:
+                    stdin_task.cancel()
 
 
 def main(argv: list[str] | None = None) -> int:

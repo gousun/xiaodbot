@@ -4,8 +4,8 @@
 #define WIFI_SSID           "Xiaomi_0C30_5G"
 #define WIFI_PASSWORD       "12345678"
 
-/* PC 桥接地址：烧录前改成 PC 的局域网 IP */
-#define PC_HOST             "192.168.1.100"
+/* PC 桥接地址：烧录前确认改成 PC 当前的局域网 IP（UI/桥接启动时会打印） */
+#define PC_HOST             "192.168.31.199"
 #define PC_PORT             8765
 
 #define DEVICE_ID           "s3-xiaozhi"
