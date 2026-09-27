@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <errno.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -58,7 +59,16 @@ static int sock_read_full(int fd, uint8_t *buf, size_t n)
     size_t got = 0;
     while (got < n) {
         int r = recv(fd, buf + got, n - got, 0);
-        if (r <= 0) return -1;
+        if (r < 0) {
+            /* SO_RCVTIMEO 到期不是断开，只是这段时间没有数据 */
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (r == 0) {
+            return -1; /* 对端关闭 */
+        }
         got += r;
     }
     return 0;

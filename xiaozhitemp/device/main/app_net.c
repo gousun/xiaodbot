@@ -28,10 +28,11 @@ static void wifi_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_event_sta_disconnected_t *dis = (wifi_event_sta_disconnected_t *)data;
         app_session_set_wifi_up(false);
         if (s_retry < 0) s_retry = 0;
         s_retry++;
-        ESP_LOGW(TAG, "wifi disconnected, retry %d", s_retry);
+        ESP_LOGW(TAG, "wifi disconnected, retry %d, reason %d", s_retry, dis ? dis->reason : -1);
         vTaskDelay(pdMS_TO_TICKS(500));
         esp_wifi_connect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {

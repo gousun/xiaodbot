@@ -1,7 +1,7 @@
 #pragma once
 
-/* WiFi 固定写入（S2.1） */
-#define WIFI_SSID           "Xiaomi_0C30_5G"
+/* WiFi 固定写入（S2.1）；ESP32-S3 仅支持 2.4GHz，不能用 _5G 后缀的 SSID */
+#define WIFI_SSID           "Xiaomi_0C30"
 #define WIFI_PASSWORD       "12345678"
 
 /* PC 桥接地址：烧录前确认改成 PC 当前的局域网 IP（UI/桥接启动时会打印） */

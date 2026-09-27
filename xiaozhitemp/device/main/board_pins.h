@@ -7,8 +7,9 @@
 #define PIN_OLED_SCL        9
 
 /* ES8311 I2C (I2C_NUM_1, addr 0x18)
-   模块丝印"scl"实为 SDA(16)，丝印"sck"实为 SCL(17)。
-   若芯片无响应，交换 PIN_ES8311_SDA / PIN_ES8311_SCL 再烧录。 */
+   按模块丝印反标映射：丝印"scl"脚(接GPIO16)实为 SDA，丝印"sck"脚(接GPIO17)实为 SCL。
+   实测两种方向均无应答（I2C 扫描总线无设备、命令挂死）→ 接线/供电问题，待硬件确认。
+   若接线确认后无应答，交换这两行再烧录。 */
 #define PIN_ES8311_SDA      16
 #define PIN_ES8311_SCL      17
 
