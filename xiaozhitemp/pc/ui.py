@@ -169,7 +169,13 @@ class BridgeUI:
     def _bridge_main(self, config: dict[str, Any]) -> None:
         async def runner() -> None:
             self.loop = asyncio.get_running_loop()
-            self.bridge = Bridge(config, on_event=self.events.put)
+            # 注意: queue.put 的第二参数是 block —— 必须显式打包 (name, data)
+            self.bridge = Bridge(
+                config,
+                on_event=lambda name, data=None: self.events.put(
+                    (name, data or {})
+                ),
+            )
             self.task = asyncio.current_task()
             try:
                 await self.bridge.run(stdin=False)
@@ -288,11 +294,23 @@ class BridgeUI:
     def _poll(self) -> None:
         try:
             while True:
-                name, data = self.events.get_nowait()
-                self._handle_event(name, data)
+                item = self.events.get_nowait()
+                if isinstance(item, tuple) and len(item) == 2:
+                    self._handle_event(item[0], item[1])
+                else:
+                    self._handle_event(str(item), {})
         except queue.Empty:
             pass
-        self.root.after(POLL_MS, self._poll)
+        except Exception as exc:  # noqa: BLE001 - 单个事件异常不能杀死轮询链
+            try:
+                self._append(f"[poll] 事件处理异常: {exc!r}", "error")
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            try:
+                self.root.after(POLL_MS, self._poll)
+            except Exception:  # noqa: BLE001 - 窗口已销毁
+                pass
 
     # ---------------------------------------------------------------- lifecycle
     def on_close(self) -> None:
