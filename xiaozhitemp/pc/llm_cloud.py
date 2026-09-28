@@ -36,6 +36,7 @@ class CloudLLM:
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
         system_prompt: Optional[str] = None,
+        thinking: Optional[str] = None,  # "disabled" / "enabled" / None
         timeout: float = 60.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
@@ -44,6 +45,7 @@ class CloudLLM:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.system_prompt = system_prompt
+        self.thinking = thinking
         self.timeout = timeout
 
     # ----------------------------------------------------------------- public
@@ -74,6 +76,9 @@ class CloudLLM:
         }
         if self.max_tokens is not None:
             kwargs["max_tokens"] = self.max_tokens
+        if self.thinking:
+            # 豆包 seed 系列：思考会让首个 content 延迟数秒（实测 6s -> 0.66s）
+            kwargs["extra_body"] = {"thinking": {"type": self.thinking}}
         try:
             stream = await client.chat.completions.create(**kwargs)
             async for chunk in stream:
@@ -110,6 +115,8 @@ class CloudLLM:
         }
         if self.max_tokens is not None:
             body["max_tokens"] = self.max_tokens
+        if self.thinking:
+            body["thinking"] = {"type": self.thinking}
         req = urllib.request.Request(
             url,
             data=json.dumps(body).encode("utf-8"),

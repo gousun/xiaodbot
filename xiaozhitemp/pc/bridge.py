@@ -94,6 +94,7 @@ class Bridge:
             temperature=float(llm_cfg.get("temperature") or 0.7),
             max_tokens=llm_cfg.get("max_tokens"),
             system_prompt=llm_cfg.get("system_prompt"),
+            thinking=llm_cfg.get("thinking"),
         )
         self.tts = build_tts(tts_cfg)
         self.sessions: set[DeviceSession] = set()

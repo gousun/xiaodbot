@@ -342,6 +342,21 @@ class TestSentencePipelining(unittest.IsolatedAsyncioTestCase):
             rec.text_payloads("llm.done")[0]["text"], "第一句。第二句继续。"
         )
 
+    async def test_comma_boundary_after_min_length(self) -> None:
+        """无句号回复：逗号累积 >=10 字即开播，不等整段答完。"""
+        llm = FakeLLM(deltas=["这是一句足够长的开场白，", "后面还有内容。"])
+        tts = FakeTTS()
+        session, rec = make_session(llm=llm, tts=tts, pcm_chunk=4)
+
+        await session.on_text(HELLO)
+        await session.inject_text("测试")
+
+        self.assertEqual(tts.calls, ["这是一句足够长的开场白，", "后面还有内容。"])
+        types = rec.types()
+        i_start = types.index("tts.start")
+        i_last_delta = len(types) - 1 - types[::-1].index("llm.delta")
+        self.assertLess(i_start, i_last_delta)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -388,6 +388,9 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
+    # 每个 HTTP 请求的 INFO 刷屏，只保留 WARNING 以上
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     config_path = Path(args.config)
     ui = BridgeUI(config_path)

@@ -9,7 +9,8 @@
     "model": "doubao-seed-2-1-lite-260915",
     "temperature": 0.7,
     "max_tokens": 200,
-    "system_prompt": "你是一个亲切的桌面语音助手，回答简短口语化，通常控制在50字以内。"
+    "system_prompt": "你是一个亲切的桌面语音助手，回答简短口语化，通常控制在50字以内。",
+    "thinking": "disabled"
   },
   "tts": {
     "provider": "mimo",

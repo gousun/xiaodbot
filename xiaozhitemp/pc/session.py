@@ -42,6 +42,11 @@ EventFn = Callable[[str, dict], None]
 # binary frame size in bytes (1024 samples * 2 bytes, matches S2.3 frame size)
 DEFAULT_PCM_CHUNK = 2048
 
+# 设备播放队列只有约 1 秒，PC 必须按实时速率发送 TTS 帧，否则溢出丢音
+TTS_REALTIME_PACING = True
+# tts.end 前预留的时间，让设备把队列尾部播完再切状态
+TTS_TAIL_HOLD_S = 0.6
+
 
 class DeviceSession:
     """One connected device.  Not thread-safe; drive it from the event loop."""
@@ -209,8 +214,11 @@ class DeviceSession:
         # --- LLM (streaming) with sentence-pipelined TTS ---
         # 首句生成完立刻送 TTS 出声，与 LLM 后续生成重叠：
         # 首响应从“全答完再合成”的 ~10s 降到 ~2-4s（ASR + 首句生成 + 首句合成）。
+        # 句边界：句末标点立即切；逗号在累积 >=10 字后也切（应对无句号的回复）；
+        # 40 字强制切。
         sent_enders = ("。", "！", "？", "!", "?", "；", ";", "\n")
-        max_sent_chars = 60
+        comma_min_len = 10
+        max_sent_chars = 40
         full_parts: list[str] = []
         pending = ""
         started = False
@@ -236,11 +244,36 @@ class DeviceSession:
                         self._emit("tts_start", {})
                         started = True
                     for off in range(0, len(chunk), self.pcm_chunk):
-                        await self._send_binary(chunk[off : off + self.pcm_chunk])
+                        frame = chunk[off : off + self.pcm_chunk]
+                        await self._send_binary(frame)
+                        if TTS_REALTIME_PACING:
+                            # 按帧的真实时长节流，防止打爆设备约 1s 的播放队列
+                            await asyncio.sleep(len(frame) / 2 / 16000)
             except Exception as exc:  # noqa: BLE001
                 log.exception("TTS failed")
                 await self._fail(protocol.ERR_TTS, f"TTS failed: {exc}")
                 raise _TtsFailed from exc
+
+        async def drain_boundary(text: str) -> str:
+            """切出可送 TTS 的前缀，返回剩余部分。"""
+            while True:
+                idx = -1
+                for ender in sent_enders:
+                    pos = text.find(ender)
+                    if pos >= 0 and (idx < 0 or pos < idx):
+                        idx = pos
+                for comma in ("，", ","):
+                    pos = text.find(comma)
+                    if pos >= 0 and len(text) >= comma_min_len and (idx < 0 or pos < idx):
+                        idx = pos
+                if idx >= 0:
+                    head, text = text[: idx + 1], text[idx + 1 :]
+                    await flush_sentence(head)
+                elif len(text) >= max_sent_chars:
+                    head, text = text[:max_sent_chars], text[max_sent_chars:]
+                    await flush_sentence(head)
+                else:
+                    return text
 
         try:
             async for delta in self._llm(asr_text):
@@ -248,22 +281,7 @@ class DeviceSession:
                     continue
                 full_parts.append(delta)
                 await self._send_text(protocol.make_llm_delta(delta))
-                pending += delta
-                while True:
-                    idx = -1
-                    for ender in sent_enders:
-                        pos = pending.find(ender)
-                        if pos >= 0 and (idx < 0 or pos < idx):
-                            idx = pos
-                    if idx >= 0:
-                        head, pending = pending[: idx + 1], pending[idx + 1 :]
-                        await flush_sentence(head)
-                    elif len(pending) >= max_sent_chars:
-                        head = pending[:max_sent_chars]
-                        pending = pending[max_sent_chars:]
-                        await flush_sentence(head)
-                    else:
-                        break
+                pending = await drain_boundary(pending + delta)
         except _TtsFailed:
             return
         except Exception as exc:  # noqa: BLE001
@@ -286,6 +304,9 @@ class DeviceSession:
                 )
             )
             self._emit("tts_start", {})
+        elif TTS_TAIL_HOLD_S > 0:
+            # 实时节流后设备还在播最后一段：等它播完再发 tts.end
+            await asyncio.sleep(TTS_TAIL_HOLD_S)
         await self._send_text(protocol.make_tts_end())
         self._emit("tts_end", {})
         # S2.7: llm.done is sent after tts.end
