@@ -66,6 +66,7 @@ class Bridge:
     ) -> None:
         self.config = config
         self.on_event = on_event  # (name: str, data: dict) -> None, UI hooks
+        self.tts_volume = float((config.get("tts") or {}).get("ui_volume", 100)) / 100.0
         llm_cfg = config.get("llm") or {}
         asr_cfg = config.get("asr") or {}
         tts_cfg = config.get("tts") or {}
@@ -111,6 +112,12 @@ class Bridge:
             await websocket.send(data)
 
         async def send_binary(data: bytes) -> None:
+            # 下行二进制只有 TTS PCM：按软件音量缩放（UI 滑条实时可调）
+            gain = self.tts_volume
+            if gain < 0.999:
+                from audio_util import pcm16_scale
+
+                data = pcm16_scale(data, gain)
             await websocket.send(data)
 
         session = DeviceSession(

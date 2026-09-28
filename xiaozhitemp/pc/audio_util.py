@@ -6,6 +6,7 @@ All output is mono 16-bit signed little-endian PCM (``pcm_s16le``).
 
 from __future__ import annotations
 
+import array
 import io
 import struct
 import wave
@@ -21,6 +22,7 @@ __all__ = [
     "pcm_s16le_to_mono",
     "resample_s16le",
     "wav_to_pcm_s16le_mono_16k",
+    "pcm16_scale",
 ]
 
 
@@ -167,3 +169,25 @@ def wav_to_pcm_s16le_mono_16k(data: bytes, dst_rate: int = 16000) -> bytes:
     """WAV bytes -> mono s16le PCM at ``dst_rate`` (default 16 kHz)."""
     pcm, rate, channels = parse_wav(data)
     return resample_s16le(pcm, rate, channels, dst_rate=dst_rate, dst_channels=1)
+
+
+def pcm16_scale(pcm: bytes, gain: float) -> bytes:
+    """Scale mono s16le PCM by ``gain`` (0.0..1.0), clipping to int16.
+
+    ``gain >= 1`` returns the input unchanged; odd trailing byte is preserved.
+    Used as the PC-side software volume control for TTS frames.
+    """
+    if gain >= 0.999 or not pcm:
+        return pcm
+    if gain <= 0:
+        return bytes(len(pcm))
+    n = len(pcm) // 2
+    samples = array.array("h")
+    samples.frombytes(pcm[: n * 2])
+    lim = 32767
+    nlim = -32768
+    out = array.array("h", (min(lim, max(nlim, int(s * gain))) for s in samples))
+    scaled = out.tobytes()
+    if len(pcm) % 2:
+        scaled += pcm[-1:]
+    return scaled

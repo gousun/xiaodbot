@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import queue
 import shutil
@@ -63,13 +64,32 @@ class BridgeUI:
         self.task: Optional[asyncio.Task] = None
         self.thread: Optional[threading.Thread] = None
         self.running = False
+        self.initial_volume = self._load_volume()
 
         self.root = tk.Tk()
         self.root.title("小智本地桥接")
-        self.root.geometry("780x560")
-        self.root.minsize(640, 420)
+        self.root.geometry("780x600")
+        self.root.minsize(640, 460)
         self._build()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def _load_volume(self) -> int:
+        try:
+            cfg = json.loads(self.config_path.read_text(encoding="utf-8-sig"))
+            v = int((cfg.get("tts") or {}).get("ui_volume", 100))
+            return max(5, min(100, v))
+        except Exception:  # noqa: BLE001
+            return 100
+
+    def _save_volume(self, value: int) -> None:
+        try:
+            cfg = json.loads(self.config_path.read_text(encoding="utf-8-sig"))
+            cfg.setdefault("tts", {})["ui_volume"] = int(value)
+            self.config_path.write_bytes(
+                json.dumps(cfg, ensure_ascii=False, indent=2).encode("utf-8")
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     # ------------------------------------------------------------------ layout
     def _build(self) -> None:
@@ -122,6 +142,23 @@ class BridgeUI:
         bottom = tk.Frame(self.root)
         bottom.pack(fill=tk.X, padx=10, pady=(0, 10))
 
+        tk.Label(bottom, text="音量", font=("Microsoft YaHei UI", 9), fg="#666666").pack(
+            side=tk.LEFT
+        )
+        self.vol_scale = tk.Scale(
+            bottom,
+            from_=5,
+            to=100,
+            orient=tk.HORIZONTAL,
+            length=140,
+            resolution=5,
+            showvalue=True,
+            font=("Microsoft YaHei UI", 9),
+            command=self._on_volume,
+        )
+        self.vol_scale.set(self.initial_volume)
+        self.vol_scale.pack(side=tk.LEFT, padx=(2, 10))
+
         self.entry = tk.Entry(bottom, font=("Microsoft YaHei UI", 10))
         self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
         self.entry.bind("<Return>", lambda _e: self.inject())
@@ -166,6 +203,12 @@ class BridgeUI:
         )
         self.thread.start()
 
+    def _on_volume(self, value: str) -> None:
+        v = int(float(value))
+        if self.bridge is not None:
+            self.bridge.tts_volume = v / 100.0
+        self._save_volume(v)
+
     def _bridge_main(self, config: dict[str, Any]) -> None:
         async def runner() -> None:
             self.loop = asyncio.get_running_loop()
@@ -176,6 +219,7 @@ class BridgeUI:
                     (name, data or {})
                 ),
             )
+            self.bridge.tts_volume = float(self.vol_scale.get()) / 100.0
             self.task = asyncio.current_task()
             try:
                 await self.bridge.run(stdin=False)

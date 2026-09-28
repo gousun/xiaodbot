@@ -4,9 +4,9 @@
     "port": 8765
   },
   "llm": {
-    "base_url": "https://api.xiaomimimo.com/v1",
+    "base_url": "https://ark.cn-beijing.volces.com/api/v3",
     "api_key": "sk-REPLACE_ME",
-    "model": "mimo-v2.6-flash",
+    "model": "doubao-seed-2-1-lite-260915",
     "temperature": 0.7,
     "max_tokens": null,
     "system_prompt": "你是一个亲切的桌面语音助手，回答简短口语化。"
@@ -17,7 +17,8 @@
     "api_key": "sk-REPLACE_ME",
     "model": "mimo-v2.5-tts",
     "voice": "mimo_default",
-    "timeout": 60
+    "timeout": 60,
+    "ui_volume": 100
   },
   "asr": {
     "provider": "mimo",
