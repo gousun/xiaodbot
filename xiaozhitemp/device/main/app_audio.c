@@ -41,7 +41,7 @@ static esp_err_t i2s_init_duplex(void)
     chan_cfg.auto_clear = true;
     ESP_RETURN_ON_ERROR(i2s_new_channel(&chan_cfg, &s_tx, &s_rx), TAG, "i2s_new_channel");
 
-    i2s_std_config_t std_cfg = {
+    i2s_std_config_t base_cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AUDIO_SAMPLE_RATE),
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
         .gpio_cfg = {
@@ -52,10 +52,19 @@ static esp_err_t i2s_init_duplex(void)
             .din = PIN_I2S_D1,
         },
     };
-    std_cfg.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH; /* 单声道双槽重复，兼容 ES8311 从模式 */
 
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_tx, &std_cfg), TAG, "tx init");
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_rx, &std_cfg), TAG, "rx init");
+    /* TX: 双槽发送同一份单声道数据，codec 任意声道都能放 */
+    i2s_std_config_t cfg_tx = base_cfg;
+    cfg_tx.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;
+
+    /* RX: 只收左槽。ES8311 两个槽输出相同数据，SLOT_BOTH 会把每个样本
+       收两遍（实测 ratio=2.0、相邻样本 100% 相等），语速拉长一倍导致
+       ASR 严重失真。 */
+    i2s_std_config_t cfg_rx = base_cfg;
+    cfg_rx.slot_cfg.slot_mask = I2S_STD_SLOT_LEFT;
+
+    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_tx, &cfg_tx), TAG, "tx init");
+    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_rx, &cfg_rx), TAG, "rx init");
     ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx), TAG, "tx enable");
     ESP_RETURN_ON_ERROR(i2s_channel_enable(s_rx), TAG, "rx enable");
     return ESP_OK;

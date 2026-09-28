@@ -96,6 +96,22 @@ class BridgeUI:
         )
         self.lbl_device.pack(side=tk.RIGHT)
 
+        # 醒目的 ASR 识别结果（S2.5 行2 的 PC 版）
+        stt_row = tk.Frame(self.root)
+        stt_row.pack(fill=tk.X, padx=10, pady=(4, 0))
+        tk.Label(stt_row, text="识别", font=("Microsoft YaHei UI", 9), fg="#888888",
+                 width=4, anchor="w").pack(side=tk.LEFT)
+        self.lbl_stt = tk.Label(
+            stt_row,
+            text="",
+            font=("Microsoft YaHei UI", 14, "bold"),
+            fg="#1a6fb5",
+            anchor="w",
+            justify=tk.LEFT,
+            wraplength=700,
+        )
+        self.lbl_stt.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
         self.log = scrolledtext.ScrolledText(
             self.root, wrap=tk.WORD, state=tk.DISABLED, font=("Consolas", 10)
         )
@@ -250,7 +266,10 @@ class BridgeUI:
                 "status",
             )
         elif name == "stt":
-            self._append(f"我说: {data.get('text', '')}", "user")
+            text = str(data.get("text") or "")
+            self.lbl_stt.config(text=text if text else "（空）",
+                                fg="#1a6fb5" if text else "#999999")
+            self._append(f"我说: {text}", "user")
         elif name == "llm_done":
             self._append(f"小智: {data.get('text', '')}", "assistant")
         elif name == "tts_start":

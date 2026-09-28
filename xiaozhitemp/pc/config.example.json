@@ -21,12 +21,12 @@
   },
   "asr": {
     "provider": "mimo",
+    "language": "zh",
     "base_url": "https://api.xiaomimimo.com/v1",
     "api_key": "sk-REPLACE_ME",
     "model": "mimo-v2.5-asr",
     "timeout": 60,
     "model_size": "small",
-    "language": "zh",
     "device": "auto",
     "compute_type": null,
     "beam_size": 1,

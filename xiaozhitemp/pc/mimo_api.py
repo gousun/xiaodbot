@@ -89,11 +89,13 @@ class MiMoAsr:
         base_url: str = DEFAULT_BASE_URL,
         api_key: str = "",
         model: str = "mimo-v2.5-asr",
+        language: str = "zh",
         timeout: float = 60.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
+        self.language = language
         self.timeout = timeout
 
     def __call__(self, audio: bytes, sample_rate: int = 16000) -> str:
@@ -115,6 +117,9 @@ class MiMoAsr:
                 }
             ],
         }
+        if self.language:
+            # 默认中文：API 接受该字段；文本提示会被 400 拒绝（ASR 不收 text part）
+            payload["language"] = self.language
         data = _post_json(self.base_url, self.api_key, payload, self.timeout)
         choices = data.get("choices") or []
         if not choices:
@@ -221,6 +226,7 @@ def build_mimo_asr(cfg: dict) -> MiMoAsr:
         base_url=cfg.get("base_url") or DEFAULT_BASE_URL,
         api_key=cfg.get("api_key") or "",
         model=cfg.get("model") or "mimo-v2.5-asr",
+        language=cfg.get("language", "zh"),
         timeout=float(cfg.get("timeout") or 60),
     )
 
