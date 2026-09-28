@@ -212,50 +212,101 @@ class DeviceSession:
             return
 
         # --- LLM (streaming) with sentence-pipelined TTS ---
-        # 首句生成完立刻送 TTS 出声，与 LLM 后续生成重叠：
-        # 首响应从“全答完再合成”的 ~10s 降到 ~2-4s（ASR + 首句生成 + 首句合成）。
-        # 句边界：句末标点立即切；逗号在累积 >=10 字后也切（应对无句号的回复）；
-        # 40 字强制切。
+        # 首句生成完立刻送 TTS 出声，与 LLM 后续生成重叠。
+        # 句边界：句末标点立即切；逗号累积 >=10 字也切；40 字强制切。
+        # 防卡顿关键：
+        #  1) 每段切出时立即“预热”TTS（prime task），与上一段的实时发送并行，消除句间断流
+        #  2) 发帧按绝对时刻调度（pcm_chunk 对应时长），配合 bridge 侧 Windows 1ms
+        #     定时器精度，避免 sleep 漂移导致设备约 1s 播放队列欠载卡顿
         sent_enders = ("。", "！", "？", "!", "?", "；", ";", "\n")
         comma_min_len = 10
         max_sent_chars = 40
+        frame_dur = self.pcm_chunk / 2 / 16000
         full_parts: list[str] = []
         pending = ""
-        started = False
+        state: dict = {"started": False, "tts_failed": False, "abort": False}
+        seg_q: asyncio.Queue = asyncio.Queue()
 
-        class _TtsFailed(Exception):
-            pass
-
-        async def flush_sentence(text: str) -> None:
-            nonlocal started
-            if not text:
-                return
+        async def prime(seg: str):
+            """预热一段 TTS：等到首个音频块（合成与上一段发送并行）。"""
+            it = self._tts(seg).__aiter__()
             try:
-                async for chunk in self._tts(text):
-                    if not chunk:
-                        continue
-                    if not started:
-                        await self._send_text(
-                            protocol.make_tts_start(
-                                sample_rate=protocol.DEFAULT_SAMPLE_RATE,
-                                format=protocol.FMT_PCM_S16LE,
-                            )
-                        )
-                        self._emit("tts_start", {})
-                        started = True
-                    for off in range(0, len(chunk), self.pcm_chunk):
-                        frame = chunk[off : off + self.pcm_chunk]
-                        await self._send_binary(frame)
-                        if TTS_REALTIME_PACING:
-                            # 按帧的真实时长节流，防止打爆设备约 1s 的播放队列
-                            await asyncio.sleep(len(frame) / 2 / 16000)
+                first = await it.__anext__()
+                return it, first, None
+            except StopAsyncIteration:
+                return it, None, None
             except Exception as exc:  # noqa: BLE001
-                log.exception("TTS failed")
-                await self._fail(protocol.ERR_TTS, f"TTS failed: {exc}")
-                raise _TtsFailed from exc
+                return it, None, exc
 
-        async def drain_boundary(text: str) -> str:
-            """切出可送 TTS 的前缀，返回剩余部分。"""
+        async def mark_tts_failed(exc: Exception) -> None:
+            log.error("TTS failed: %s", exc)
+            state["tts_failed"] = True
+            state["abort"] = True
+            await self._fail(protocol.ERR_TTS, f"TTS failed: {exc}")
+
+        async def send_segment(it, first) -> None:
+            loop = asyncio.get_running_loop()
+            base = loop.time()
+            idx = 0
+
+            async def send_chunk(chunk: bytes) -> bool:
+                nonlocal idx
+                if not chunk:
+                    return True
+                if not state["started"]:
+                    await self._send_text(
+                        protocol.make_tts_start(
+                            sample_rate=protocol.DEFAULT_SAMPLE_RATE,
+                            format=protocol.FMT_PCM_S16LE,
+                        )
+                    )
+                    self._emit("tts_start", {})
+                    state["started"] = True
+                for off in range(0, len(chunk), self.pcm_chunk):
+                    if state["abort"]:
+                        return False
+                    await self._send_binary(chunk[off : off + self.pcm_chunk])
+                    idx += 1
+                    if TTS_REALTIME_PACING:
+                        delay = base + idx * frame_dur - loop.time()
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+                return True
+
+            if first is not None:
+                if not await send_chunk(first):
+                    return
+            async for chunk in it:
+                if not await send_chunk(chunk):
+                    return
+
+        async def sender() -> None:
+            while True:
+                item = await seg_q.get()
+                if item is None:
+                    break
+                _seg, prime_task = item
+                if state["abort"]:
+                    prime_task.cancel()
+                    try:
+                        await prime_task
+                    except BaseException:  # noqa: BLE001 - cancel/discard only
+                        pass
+                    continue
+                it, first, err = await prime_task
+                if err is not None:
+                    await mark_tts_failed(err)
+                    continue
+                try:
+                    await send_segment(it, first)
+                except Exception as exc:  # noqa: BLE001
+                    await mark_tts_failed(exc)
+
+        def queue_segment(text: str) -> None:
+            if text:
+                seg_q.put_nowait((text, asyncio.create_task(prime(text))))
+
+        def drain_boundary(text: str) -> str:
             while True:
                 idx = -1
                 for ender in sent_enders:
@@ -268,34 +319,39 @@ class DeviceSession:
                         idx = pos
                 if idx >= 0:
                     head, text = text[: idx + 1], text[idx + 1 :]
-                    await flush_sentence(head)
+                    queue_segment(head)
                 elif len(text) >= max_sent_chars:
                     head, text = text[:max_sent_chars], text[max_sent_chars:]
-                    await flush_sentence(head)
+                    queue_segment(head)
                 else:
                     return text
 
+        sender_task = asyncio.create_task(sender())
         try:
             async for delta in self._llm(asr_text):
                 if not delta:
                     continue
                 full_parts.append(delta)
                 await self._send_text(protocol.make_llm_delta(delta))
-                pending = await drain_boundary(pending + delta)
-        except _TtsFailed:
-            return
+                pending = drain_boundary(pending + delta)
+                if state["tts_failed"]:
+                    break
         except Exception as exc:  # noqa: BLE001
+            state["abort"] = True
+            seg_q.put_nowait(None)
+            await sender_task
             log.exception("LLM failed")
             await self._fail(protocol.ERR_LLM, f"LLM failed: {exc}")
             return
         full_text = "".join(full_parts)
 
-        # --- TTS tail + finish ---
-        try:
-            await flush_sentence(pending)
-        except _TtsFailed:
+        queue_segment(pending)
+        seg_q.put_nowait(None)
+        await sender_task
+
+        if state["tts_failed"]:
             return
-        if not started:
+        if not state["started"]:
             # zero-length audio: still honor the tts.start/end handshake
             await self._send_text(
                 protocol.make_tts_start(

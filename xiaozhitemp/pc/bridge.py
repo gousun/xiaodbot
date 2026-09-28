@@ -40,6 +40,18 @@ from tts_cloud import build_tts
 log = logging.getLogger("xiaozhi.bridge")
 
 
+def _boost_timer_resolution() -> None:
+    """Windows 默认 sleep 粒度 ~15.6ms 会让 64ms 节流慢 20%+，设备播放队列
+    周期性欠载导致声音卡顿。把定时器精度提到 1ms（仅 Windows，失败无害）。"""
+    try:
+        import ctypes
+
+        if hasattr(ctypes, "windll"):
+            ctypes.windll.winmm.timeBeginPeriod(1)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def get_lan_ip() -> str:
     """Best-effort local LAN address (no packets are actually sent)."""
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -172,6 +184,7 @@ class Bridge:
                 await self.inject_line(text)
 
     async def run(self, stdin: bool = True) -> None:
+        _boost_timer_resolution()
         ip = get_lan_ip()
         print(f"[bridge] listening on ws://{ip}:{self.port}  (bind {self.host}:{self.port})")
         print(f"[bridge] set PC_HOST={ip} in device/main/board_config.h before flashing")

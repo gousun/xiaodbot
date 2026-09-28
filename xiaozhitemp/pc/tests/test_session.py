@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import sys
 import unittest
@@ -53,9 +54,11 @@ class FakeLLM:
         self,
         deltas: list[str] | None = None,
         fail_after: int | None = None,
+        delay: float = 0.0,
     ) -> None:
         self.deltas = list(FAKE_LLM_DELTAS if deltas is None else deltas)
         self.fail_after = fail_after  # raise after yielding N deltas
+        self.delay = delay  # per-delta delay (simulates real network LLM)
         self.calls: list[str] = []
 
     async def __call__(self, text: str) -> AsyncIterator[str]:
@@ -63,6 +66,8 @@ class FakeLLM:
         for i, delta in enumerate(self.deltas):
             if self.fail_after is not None and i >= self.fail_after:
                 raise RuntimeError("llm boom")
+            if self.delay:
+                await asyncio.sleep(self.delay)
             yield delta
         if self.fail_after is not None and self.fail_after >= len(self.deltas):
             raise RuntimeError("llm boom")
@@ -318,7 +323,7 @@ class TestSentencePipelining(unittest.IsolatedAsyncioTestCase):
     async def test_first_sentence_tts_before_llm_finishes(self) -> None:
         """首句生成完就开播（tts.start 插在 llm.delta 流中间）。"""
         asr = FakeAsr()
-        llm = FakeLLM(deltas=["第一句。", "第二句", "继续。"])
+        llm = FakeLLM(deltas=["第一句。", "第二句", "继续。"], delay=0.05)
         tts = FakeTTS()
         session, rec = make_session(asr=asr, llm=llm, tts=tts, pcm_chunk=4)
 
@@ -344,7 +349,7 @@ class TestSentencePipelining(unittest.IsolatedAsyncioTestCase):
 
     async def test_comma_boundary_after_min_length(self) -> None:
         """无句号回复：逗号累积 >=10 字即开播，不等整段答完。"""
-        llm = FakeLLM(deltas=["这是一句足够长的开场白，", "后面还有内容。"])
+        llm = FakeLLM(deltas=["这是一句足够长的开场白，", "后面还有内容。"], delay=0.05)
         tts = FakeTTS()
         session, rec = make_session(llm=llm, tts=tts, pcm_chunk=4)
 
