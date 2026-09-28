@@ -255,7 +255,13 @@ class BridgeUI:
             self.loop = None
             self.btn_toggle.config(text="启动服务")
             self.lbl_server.config(text="服务: 出错", fg="#c0392b")
-            self._append(f"服务出错: {data.get('message')}", "error")
+            msg = str(data.get("message") or "")
+            self._append(f"服务出错: {msg}", "error")
+            if "10048" in msg or "already in use" in msg.lower():
+                self._append(
+                    "端口 8765 已被占用——已有 UI 实例在运行，查看已打开的窗口即可，"
+                    "不要重复启动。", "error",
+                )
         elif name == "device_connected":
             self.lbl_device.config(text=f"设备: 已连接 {data.get('peer', '')}", fg="#1f7a1f")
             self._append(f"设备接入 {data.get('peer', '')}", "status")
