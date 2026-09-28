@@ -5,6 +5,9 @@
 #include "app_session.h"
 
 #include "esp_log.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char *TAG = "main";
 
@@ -23,6 +26,8 @@ static void on_btn_long(void *arg)
 /* 各阶段失败只记日志不 abort：外设缺失/接线反不应导致开机复位循环 */
 void app_main(void)
 {
+    /* 复位原因：1=上电 2=外部引脚 3=软件 4=panic 5/6/7=看门狗 9=欠压 */
+    ESP_LOGI(TAG, "reset reason: %d", (int)esp_reset_reason());
     ESP_LOGI(TAG, "stage: boot");
 
     app_ui_init();

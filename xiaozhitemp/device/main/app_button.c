@@ -75,6 +75,7 @@ esp_err_t app_button_init(app_button_cb_t on_short, app_button_cb_t on_long, voi
     };
     gpio_config(&cfg);
 
-    BaseType_t ok = xTaskCreate(button_task, "button", 2048, NULL, 8, NULL);
+    /* 回调链(cJSON+OLED+WS)实测在 2KB 栈溢出，给足 6144 */
+    BaseType_t ok = xTaskCreate(button_task, "button", 6144, NULL, 8, NULL);
     return ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
