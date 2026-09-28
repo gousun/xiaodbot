@@ -206,40 +206,76 @@ class DeviceSession:
             )
             return
 
-        # --- LLM (streaming) ---
+        # --- LLM (streaming) with sentence-pipelined TTS ---
+        # 首句生成完立刻送 TTS 出声，与 LLM 后续生成重叠：
+        # 首响应从“全答完再合成”的 ~10s 降到 ~2-4s（ASR + 首句生成 + 首句合成）。
+        sent_enders = ("。", "！", "？", "!", "?", "；", ";", "\n")
+        max_sent_chars = 60
         full_parts: list[str] = []
+        pending = ""
+        started = False
+
+        class _TtsFailed(Exception):
+            pass
+
+        async def flush_sentence(text: str) -> None:
+            nonlocal started
+            if not text:
+                return
+            try:
+                async for chunk in self._tts(text):
+                    if not chunk:
+                        continue
+                    if not started:
+                        await self._send_text(
+                            protocol.make_tts_start(
+                                sample_rate=protocol.DEFAULT_SAMPLE_RATE,
+                                format=protocol.FMT_PCM_S16LE,
+                            )
+                        )
+                        self._emit("tts_start", {})
+                        started = True
+                    for off in range(0, len(chunk), self.pcm_chunk):
+                        await self._send_binary(chunk[off : off + self.pcm_chunk])
+            except Exception as exc:  # noqa: BLE001
+                log.exception("TTS failed")
+                await self._fail(protocol.ERR_TTS, f"TTS failed: {exc}")
+                raise _TtsFailed from exc
+
         try:
             async for delta in self._llm(asr_text):
                 if not delta:
                     continue
                 full_parts.append(delta)
                 await self._send_text(protocol.make_llm_delta(delta))
+                pending += delta
+                while True:
+                    idx = -1
+                    for ender in sent_enders:
+                        pos = pending.find(ender)
+                        if pos >= 0 and (idx < 0 or pos < idx):
+                            idx = pos
+                    if idx >= 0:
+                        head, pending = pending[: idx + 1], pending[idx + 1 :]
+                        await flush_sentence(head)
+                    elif len(pending) >= max_sent_chars:
+                        head = pending[:max_sent_chars]
+                        pending = pending[max_sent_chars:]
+                        await flush_sentence(head)
+                    else:
+                        break
+        except _TtsFailed:
+            return
         except Exception as exc:  # noqa: BLE001
             log.exception("LLM failed")
             await self._fail(protocol.ERR_LLM, f"LLM failed: {exc}")
             return
         full_text = "".join(full_parts)
 
-        # --- TTS (streaming to the device) ---
-        started = False
+        # --- TTS tail + finish ---
         try:
-            async for chunk in self._tts(full_text):
-                if not chunk:
-                    continue
-                if not started:
-                    await self._send_text(
-                        protocol.make_tts_start(
-                            sample_rate=protocol.DEFAULT_SAMPLE_RATE,
-                            format=protocol.FMT_PCM_S16LE,
-                        )
-                    )
-                    self._emit("tts_start", {})
-                    started = True
-                for off in range(0, len(chunk), self.pcm_chunk):
-                    await self._send_binary(chunk[off : off + self.pcm_chunk])
-        except Exception as exc:  # noqa: BLE001
-            log.exception("TTS failed")
-            await self._fail(protocol.ERR_TTS, f"TTS failed: {exc}")
+            await flush_sentence(pending)
+        except _TtsFailed:
             return
         if not started:
             # zero-length audio: still honor the tts.start/end handshake

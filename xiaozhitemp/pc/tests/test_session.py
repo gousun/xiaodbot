@@ -314,5 +314,34 @@ class TestTextInjection(unittest.IsolatedAsyncioTestCase):
             await session.inject_text("hi")
 
 
+class TestSentencePipelining(unittest.IsolatedAsyncioTestCase):
+    async def test_first_sentence_tts_before_llm_finishes(self) -> None:
+        """首句生成完就开播（tts.start 插在 llm.delta 流中间）。"""
+        asr = FakeAsr()
+        llm = FakeLLM(deltas=["第一句。", "第二句", "继续。"])
+        tts = FakeTTS()
+        session, rec = make_session(asr=asr, llm=llm, tts=tts, pcm_chunk=4)
+
+        await session.on_text(HELLO)
+        await session.on_text('{"type":"listen.start"}')
+        await session.on_binary(PCM_IN)
+        await session.on_text('{"type":"listen.stop","reason":"button"}')
+
+        types = rec.types()
+        # 按句切分调用 TTS（第二、三段拼成一句直到句号）
+        self.assertEqual(tts.calls, ["第一句。", "第二句继续。"])
+        # 流水线证据：tts.start 早于最后一段 llm.delta
+        i_start = types.index("tts.start")
+        i_last_delta = len(types) - 1 - types[::-1].index("llm.delta")
+        self.assertLess(i_start, i_last_delta)
+        # 首尾结构仍符合 S2.7
+        self.assertEqual(types[0], "ready")
+        self.assertEqual(types[1], "stt")
+        self.assertEqual(types[-2:], ["tts.end", "llm.done"])
+        self.assertEqual(
+            rec.text_payloads("llm.done")[0]["text"], "第一句。第二句继续。"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
