@@ -19,8 +19,13 @@ pip install edge-tts                   # 备选 TTS（还需系统安装 ffmpeg�
 ```powershell
 Copy-Item config.example.json config.json
 # 编辑 config.json：填入 LLM base_url / api_key / model，
-# 以及 TTS（provider=openai 或 edge）与 ASR（model_size / language）
+# 以及 TTS（provider=mimo/openai/edge）与 ASR（provider=mimo 或 whisper）
 ```
+
+默认模板走小米 MiMo 云（`https://api.xiaomimimo.com/v1`）：
+LLM `mimo-v2.6-flash`、ASR `mimo-v2.5-asr`（云识别，替代本地 faster-whisper）、
+TTS `mimo-v2.5-tts`（SSE 流式回传设备，pcm16 24k → 重采样 16k）。
+`asr.provider` 设为 `whisper` 可切回本地识别。
 
 ## 运行
 

@@ -69,18 +69,26 @@ class FakeLLM:
 
 
 class FakeTTS:
-    """Async TTS callable: records text, returns fixed PCM (or fails)."""
+    """Fake streaming TTS: records text, yields fixed PCM (or fails).
+
+    Implements the S2.7 streaming contract: ``tts(text)`` returns an async
+    iterator of PCM chunks.
+    """
 
     def __init__(self, pcm: bytes = FAKE_TTS_PCM, fail: bool = False) -> None:
         self.pcm = pcm
         self.fail = fail
         self.calls: list[str] = []
 
-    async def __call__(self, text: str) -> bytes:
-        self.calls.append(text)
-        if self.fail:
-            raise RuntimeError("tts boom")
-        return self.pcm
+    def __call__(self, text: str) -> AsyncIterator[bytes]:
+        async def gen() -> AsyncIterator[bytes]:
+            self.calls.append(text)
+            if self.fail:
+                raise RuntimeError("tts boom")
+            if self.pcm:
+                yield self.pcm
+
+        return gen()
 
 
 class Recorder:

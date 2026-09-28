@@ -74,12 +74,18 @@ class Bridge:
         self.host = server_cfg.get("host") or "0.0.0.0"
         self.port = int(server_cfg.get("port") or 8765)
 
-        self.asr = LocalWhisperAsr(
-            model_size=asr_cfg.get("model_size") or "small",
-            language=asr_cfg.get("language") or "zh",
-            device=asr_cfg.get("device") or "auto",
-            compute_type=asr_cfg.get("compute_type"),
-        )
+        asr_provider = (asr_cfg.get("provider") or "whisper").lower()
+        if asr_provider == "mimo":
+            from mimo_api import build_mimo_asr
+
+            self.asr = build_mimo_asr(asr_cfg)
+        else:
+            self.asr = LocalWhisperAsr(
+                model_size=asr_cfg.get("model_size") or "small",
+                language=asr_cfg.get("language") or "zh",
+                device=asr_cfg.get("device") or "auto",
+                compute_type=asr_cfg.get("compute_type"),
+            )
         self.llm = CloudLLM(
             base_url=llm_cfg.get("base_url") or "https://api.openai.com/v1",
             api_key=llm_cfg.get("api_key") or "",

@@ -4,23 +4,27 @@
     "port": 8765
   },
   "llm": {
-    "base_url": "https://api.openai.com/v1",
+    "base_url": "https://api.xiaomimimo.com/v1",
     "api_key": "sk-REPLACE_ME",
-    "model": "gpt-4o-mini",
+    "model": "mimo-v2.6-flash",
     "temperature": 0.7,
     "max_tokens": null,
     "system_prompt": "你是一个亲切的桌面语音助手，回答简短口语化。"
   },
   "tts": {
-    "provider": "openai",
-    "base_url": "https://api.openai.com/v1",
+    "provider": "mimo",
+    "base_url": "https://api.xiaomimimo.com/v1",
     "api_key": "sk-REPLACE_ME",
-    "model": "tts-1",
-    "voice": "alloy",
-    "speed": 1.0,
-    "response_format": "wav"
+    "model": "mimo-v2.5-tts",
+    "voice": "mimo_default",
+    "timeout": 60
   },
   "asr": {
+    "provider": "mimo",
+    "base_url": "https://api.xiaomimimo.com/v1",
+    "api_key": "sk-REPLACE_ME",
+    "model": "mimo-v2.5-asr",
+    "timeout": 60,
     "model_size": "small",
     "language": "zh",
     "device": "auto",

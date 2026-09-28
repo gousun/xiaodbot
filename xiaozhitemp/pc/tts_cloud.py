@@ -187,11 +187,31 @@ class EdgeTTS:
         return proc.stdout
 
 
+def _as_stream(adapter: object) -> object:
+    """Wrap an awaitable-bytes adapter (OpenAI/edge) into the streaming TTS
+    contract: ``tts(text) -> AsyncIterator[bytes]`` (single chunk)."""
+
+    async def gen(text: str):  # noqa: ANN202 - async generator
+        pcm = await adapter(text)  # type: ignore[operator]
+        if pcm:
+            yield pcm
+
+    return gen
+
+
 def build_tts(tts_config: dict) -> object:
-    """Construct a TTS provider from the ``tts`` section of config.json."""
+    """Construct a TTS provider from the ``tts`` section of config.json.
+
+    Returns a callable ``tts(text) -> AsyncIterator[bytes]`` (S2.7 streaming
+    contract).
+    """
     provider = (tts_config.get("provider") or "openai").lower()
+    if provider == "mimo":
+        from mimo_api import build_mimo_tts
+
+        return build_mimo_tts(tts_config)
     if provider == "openai":
-        return OpenAITTS(
+        adapter = OpenAITTS(
             base_url=tts_config.get("base_url") or "https://api.openai.com/v1",
             api_key=tts_config.get("api_key") or "",
             model=tts_config.get("model") or "tts-1",
@@ -199,11 +219,13 @@ def build_tts(tts_config: dict) -> object:
             speed=float(tts_config.get("speed") or 1.0),
             response_format=tts_config.get("response_format") or "wav",
         )
+        return _as_stream(adapter)
     if provider == "edge":
-        return EdgeTTS(
+        adapter = EdgeTTS(
             voice=tts_config.get("voice") or "zh-CN-XiaoxiaoNeural",
             rate=tts_config.get("rate") or "+0%",
             volume=tts_config.get("volume") or "+0%",
             ffmpeg=tts_config.get("ffmpeg") or "ffmpeg",
         )
-    raise TtsError(f"unknown TTS provider: {provider!r} (use 'openai' or 'edge')")
+        return _as_stream(adapter)
+    raise TtsError(f"unknown TTS provider: {provider!r} (use 'mimo', 'openai' or 'edge')")

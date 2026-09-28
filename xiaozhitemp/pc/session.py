@@ -16,9 +16,10 @@ Interfaces (all injected, nothing imported from adapter modules):
     PCM bytes captured for this utterance (PCM s16le, 16 kHz mono).
 * ``llm(text: str) -> AsyncIterator[str]``
     Async-generator function yielding text deltas.
-* ``tts(text: str) -> Awaitable[bytes]``
-    Async callable returning full PCM s16le mono 16 kHz bytes.  The session
-    slices it into binary frames.
+* ``tts(text: str) -> AsyncIterator[bytes]``
+    Async generator yielding PCM chunks (s16le mono 16 kHz).  The session
+    relays each chunk as it arrives: ``tts.start`` goes out with the first
+    chunk, ``tts.end`` after the iterator finishes.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ SendText = Callable[[str], Awaitable[None]]
 SendBinary = Callable[[bytes], Awaitable[None]]
 AsrFn = Callable[[bytes], str]
 LlmFn = Callable[[str], AsyncIterator[str]]
-TtsFn = Callable[[str], Awaitable[bytes]]
+TtsFn = Callable[[str], AsyncIterator[bytes]]  # async generator of PCM chunks
 EventFn = Callable[[str, dict], None]
 
 # binary frame size in bytes (1024 samples * 2 bytes, matches S2.3 frame size)
@@ -219,26 +220,36 @@ class DeviceSession:
             return
         full_text = "".join(full_parts)
 
-        # --- TTS ---
+        # --- TTS (streaming to the device) ---
+        started = False
         try:
-            pcm = await self._tts(full_text)
+            async for chunk in self._tts(full_text):
+                if not chunk:
+                    continue
+                if not started:
+                    await self._send_text(
+                        protocol.make_tts_start(
+                            sample_rate=protocol.DEFAULT_SAMPLE_RATE,
+                            format=protocol.FMT_PCM_S16LE,
+                        )
+                    )
+                    self._emit("tts_start", {})
+                    started = True
+                for off in range(0, len(chunk), self.pcm_chunk):
+                    await self._send_binary(chunk[off : off + self.pcm_chunk])
         except Exception as exc:  # noqa: BLE001
             log.exception("TTS failed")
             await self._fail(protocol.ERR_TTS, f"TTS failed: {exc}")
             return
-        if pcm is None:
-            pcm = b""
-
-        await self._send_text(
-            protocol.make_tts_start(
-                sample_rate=protocol.DEFAULT_SAMPLE_RATE,
-                format=protocol.FMT_PCM_S16LE,
+        if not started:
+            # zero-length audio: still honor the tts.start/end handshake
+            await self._send_text(
+                protocol.make_tts_start(
+                    sample_rate=protocol.DEFAULT_SAMPLE_RATE,
+                    format=protocol.FMT_PCM_S16LE,
+                )
             )
-        )
-        self._emit("tts_start", {})
-        if pcm:
-            for off in range(0, len(pcm), self.pcm_chunk):
-                await self._send_binary(pcm[off : off + self.pcm_chunk])
+            self._emit("tts_start", {})
         await self._send_text(protocol.make_tts_end())
         self._emit("tts_end", {})
         # S2.7: llm.done is sent after tts.end
