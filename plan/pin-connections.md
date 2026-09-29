@@ -222,7 +222,7 @@ J1 为 Type-C 符号（A/B 行编号）。
 
 **本模块阻容/小件速查**：R12=10k, C10=1uF, R13=10k, R14=22, R15=22, C11=10uF, C12=0.1uF, C28=0.1uF
 
-### 4. 音频（ES8311 + 驻极体麦 + NS4150B 功放；T15 换型自 PAM8302A——U5 引脚表按 PAM8302A 记录，**打板前须按 NS4150B 手册重核引脚序与控制脚极性**，见主文档问题④）
+### 4. 音频（ES8311 + 驻极体麦 + NS4150B 功放；T15 换型，引脚序已按用户原理图确认）
 
 #### U4 — ES8311（值：ES8311）
 
@@ -355,18 +355,25 @@ J1 为 Type-C 符号（A/B 行编号）。
 | 1 |  | 3V3 |
 | 2 |  | GND |
 
-#### U5 — PAM8302A（值：NS4150B；引脚表待按 NS4150B 手册重核，问题④）
+#### U5 — NS4150B（值：NS4150B；SOP-8，引脚序按用户原理图确认 2026-09-29）
 
 | 引脚 | 引脚名 | 连接到（网络） |
 |---|---|---|
-| 1 | ~SD | SD_PIN |
-| 2 | NC | （NC 不接） |
-| 3 | IN+ | AMP_INP |
-| 4 | IN- | AMP_INN |
-| 5 | OUT+ | SPK_A |
-| 6 | VDD | 5V |
+| 1 | CTRL | SD_PIN |
+| 2 | Bypass | BYP |
+| 3 | INP | AMP_INP |
+| 4 | INN | AMP_INN |
+| 5 | VoN | SPK_B |
+| 6 | VCC | 5V |
 | 7 | GND | GND |
-| 8 | OUT- | SPK_B |
+| 8 | VoP | SPK_A |
+
+#### C_BYP — C（值：1uF）
+
+| 引脚 | 引脚名 | 连接到（网络） |
+|---|---|---|
+| 1 |  | BYP |
+| 2 |  | GND |
 
 #### R20 — R（值：100k）
 
@@ -411,7 +418,7 @@ J1 为 Type-C 符号（A/B 行编号）。
 | 1 |  | 5V |
 | 2 |  | GND |
 
-**本模块阻容/小件速查**：C13=1uF, C14=1uF, C15=1uF, C16=1uF, C17=1uF, R52=2.2k, C18=1uF, C19=1uF, C20=1uF, C21=1uF, C22=1uF, C23=0.1uF, C24=0.1uF, C25=0.1uF, R20=100k, R21=10k, C26=10uF, C27=0.1uF
+**本模块阻容/小件速查**：C13=1uF, C14=1uF, C15=1uF, C16=1uF, C17=1uF, R52=2.2k, C18=1uF, C19=1uF, C20=1uF, C21=1uF, C22=1uF, C23=0.1uF, C24=0.1uF, C25=0.1uF, R20=100k, R21=10k, C26=10uF, C27=0.1uF, C_BYP=1uF
 
 ### 5. 显示 GC9A01（7 脚模块只接 6 线 + 复位 RC；T12：CS 板上接地、背光常亮）
 
@@ -580,11 +587,12 @@ J1 为 Type-C 符号（A/B 行编号）。
 | 网络 | 连接的引脚 |
 |---|---|
 | 3V3 | C11.1, C12.1, C20.1, C21.1, C22.1, C23.1, C24.1, C25.1, C28.1, C37.1, J4.1 1, J5.15 15, Q2.2 E, R10.2, R11.2, R12.2, R13.2, R21.2, R22.1, R23.1, R24.2, R25.2, R51.1, R52.2, R9.2, U1.2 3V3, U3.2 VOUT, U4.11 AVDD, U4.3 PVDD, U4.4 DVDD |
-| 5V | C26.1, C27.1, C36.1, J3.1 1, J3.3 3, J3.5 5, U3.3 VIN, U5.6 VDD |
-| AMP_INN | C17.2, U5.4 IN- |
-| AMP_INP | C16.2, U5.3 IN+ |
+| 5V | C26.1, C27.1, C36.1, J3.1 1, J3.3 3, J3.5 5, U3.3 VIN, U5.6 VCC |
+| AMP_INN | C17.2, U5.4 INN |
+| AMP_INP | C16.2, U5.3 INP |
 | AMP_SD | J3.13 13, Q2.1 B, R21.1 |
 | BOOT | R13.1, SW3.1 A, U1.27 IO0 |
+| BYP | C_BYP.1, U5.2 Bypass |
 | CAM_D0 | J5.1 1, U1.4 IO4 |
 | CAM_D1 | J5.2 2, U1.5 IO5 |
 | CAM_D2 | J5.3 3, U1.6 IO6 |
@@ -605,7 +613,7 @@ J1 为 Type-C 符号（A/B 行编号）。
 | CC2 | J1.B5(CC2), R17.1 |
 | CVREF | C13.1, U4.14 DACVREF |
 | EN | C10.1, R12.1, SW2.1 A, U1.3 EN |
-| GND | C1.2, C10.2, C11.2, C12.2, C13.2, C14.2, C15.2, C19.2, C2.2, C20.2, C21.2, C22.2, C23.2, C24.2, C25.2, C26.2, C27.2, C28.2, C30.2, C31.2, C36.2, C37.2, D1.2 K, J1.A1(GND), J1.A12(GND), J1.B1(GND), J1.B12(GND), J3.10 10, J3.2 2, J3.4 4, J3.6 6, J3.8 8, J4.2 2, J5.16 16, J5.18 18, MK1.2 GND, R16.2, R17.2, R19.2, R20.2, SW1.2 B, SW2.2 B, SW3.2 B, U1.1 GND, U1.40 GND, U1.41 EPAD, U3.1 GND, U4.10 AGND, U4.20 CE, U4.21 EPAD, U4.5 DGND, U5.7 GND, U7.2 GND |
+| GND | C1.2, C10.2, C11.2, C12.2, C13.2, C14.2, C15.2, C19.2, C2.2, C20.2, C21.2, C22.2, C23.2, C24.2, C25.2, C26.2, C27.2, C28.2, C30.2, C31.2, C36.2, C37.2, C_BYP.2, D1.2 K, J1.A1(GND), J1.A12(GND), J1.B1(GND), J1.B12(GND), J3.10 10, J3.2 2, J3.4 4, J3.6 6, J3.8 8, J4.2 2, J5.16 16, J5.18 18, MK1.2 GND, R16.2, R17.2, R19.2, R20.2, SW1.2 B, SW2.2 B, SW3.2 B, U1.1 GND, U1.40 GND, U1.41 EPAD, U3.1 GND, U4.10 AGND, U4.20 CE, U4.21 EPAD, U4.5 DGND, U5.7 GND, U7.2 GND |
 | I2C_SCL | J3.7 7, R9.1, U1.32 IO39, U4.1 CCLK |
 | I2C_SDA | J3.9 9, R10.1, U1.33 IO40, U4.19 CDATA |
 | I2S_ASDOUT | U1.35 IO42, U4.7 ASDOUT |
@@ -626,9 +634,9 @@ J1 为 Type-C 符号（A/B 行编号）。
 | MOD_DP | R14.2, U1.14 IO20 |
 | ON1 | C17.1, U4.13 OUTN |
 | OP1 | C16.1, U4.12 OUTP |
-| SD_PIN | Q2.3 C, R20.1, U5.1 ~SD |
-| SPK_A | J6.1 1, U5.5 OUT+ |
-| SPK_B | J6.2 2, U5.8 OUT- |
+| SD_PIN | Q2.3 C, R20.1, U5.1 CTRL |
+| SPK_A | J6.1 1, U5.8 VoP |
+| SPK_B | J6.2 2, U5.5 VoN |
 | TILT | C31.1, R11.1, SW1.1 A, U1.38 IO2 |
 | USBDM_A | J1.A7(DM1), J1.B7(DM2), U7.3 IO2 |
 | USBDM_B | R15.1, U7.4 IO3 |
