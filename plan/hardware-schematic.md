@@ -10,7 +10,7 @@ commits: 4113d60..e2de813
 
 ## Report
 
-**What was built** — spheribot 双板硬件设计（T1–T16）：**2S 锂电池板外充电、Type-C 仅 USB 数据（VBUS 只接 ESD 不进系统）、2S→TPS5450DDAR 降 5V（5A，驱动子板）→AMS1117-3.3 LDO 出 3V3（主板）** 的电源链；BQ24075 充电电路与子板 MT3608 升压整体废除，电机/舵机/功放改 5V 直供（AISEN 改 0.22Ω→0.91A/桥，5V 协调峰值 ≤3.0A 为固件上限）；ES8311 音频（驻极体麦 + NS4150B 常开功放，静音由 codec 负责）、GC9A01、OV5640（18pin）、双 PCA9685 + DRV8833 驱动 2×N20 + 4 舵机、MAX17049 电量（CELL 直连 PACK+）、倾倒开关与状态灯；引脚分区优化保留（I2S+I2C 集中右缘、SPI/DVP 同缘；T12 屏模块只接 6 线、T13 OV5640 复位入连接器、T14 GPIO43/44 复用为摄像头独立 I2C 后**空脚 GPIO1/3**）；TPS5450/AMS1117/MAX17049 等引脚与取值按官方手册核实。**交付收敛（用户要求）**：只保留本设计文档与 `plan/pin-connections.md`；KiCad 工程、生成器、Word 接线图、数据手册缓存等中间产物已删除（git 历史可找回）。
+**What was built** — spheribot 双板硬件设计（T1–T18）：**2S 锂电池板外充电、Type-C 仅 USB 数据（VBUS 只接 ESD 不进系统）、2S→TPS5450DDAR 降 5V（5A，驱动子板）→AMS1117-3.3 LDO 出 3V3（主板）** 的电源链；BQ24075 充电电路与子板 MT3608 升压整体废除，电机/舵机/功放改 5V 直供（AISEN 改 0.22Ω→0.91A/桥，5V 协调峰值 ≤3.0A 为固件上限）；ES8311 音频（驻极体麦 + NS4150B 常开功放，静音由 codec 负责）、GC9A01、OV5640（18pin）、双 PCA9685 + DRV8833 驱动 2×N20 + 4 舵机、MAX17049 电量（CELL 直连 PACK+）、倾倒开关与状态灯；引脚分区优化保留（I2S+I2C 集中右缘、SPI/DVP 同缘；T12 屏模块只接 6 线、T13 OV5640 复位入连接器、T14 GPIO43/44 复用为摄像头独立 I2C、T18 共享 I2C 移 38/39 且 nFAULT 于 T17 上 GPIO1 后**空脚 GPIO3**）；TPS5450/AMS1117/MAX17049 等引脚与取值按官方手册核实。**交付收敛（用户要求）**：只保留本设计文档与 `plan/pin-connections.md`；KiCad 工程、生成器、Word 接线图、数据手册缓存等中间产物已删除（git 历史可找回）。
 
 **Verification** — TPS5450 与 LM1117/AMS1117 数据手册抽查 PASS（TPS5450DDA：1BOOT/2NC/3NC/4VSENSE/5ENA/6GND/7VIN/8PH+EPAD、内部补偿、FB 基准 1.221V、手册示例 10k/3.16k→5.09V、BOOT 0.01µF、L=15µH、外部 catch SS54、ENA 浮空=使能；LM1117 SOT-223：1GND/2VOUT+TAB/3VIN；MAX17049 2S 接法 CELL 直连 PACK+、VDD←3V3_DRV）；KiCad 网表生成器 validate.py 全绿后（J3↔J20 十六针一致、单网守卫通过、3V3/3V3_DRV 分立）工程已按用户要求删除；rg 陈旧词扫描：BQ24075/VSYS/MT3608/MAX17048/TPS562201/TPS54331 仅存在于历史记录与废除说明区；S2.10 六项 1–5 PASS，第 6 项已知边界 = GC9A01/OV5640/驻极体线序实物核对（不关闭）。独立评审（general-3）两轮通过（T10 链）；T11（TPS5450 移子板）按用户最小交付要求做手册抽查 + 文档一致性自检。
 
@@ -26,6 +26,7 @@ commits: 4113d60..e2de813
 9. T14：GPIO43/44（T12 让出的 UART0）改作摄像头专用第二组 I2C——SCCB 从共享总线物理隔离，调试日志全走 USB；共享总线上只剩 ES8311/PCA9685/MAX17049。
 10. T15 收尾：用户发来 NS4150B 原理图——引脚序/差分输入确认，问题④关闭；CTRL 驱动按标准 PNP 定稿（图中 R5 串发射极的画法只能拉低/悬空、给不出高电平），BOM 补 C_BYP 1µF 与 VCC 去耦四件套。
 11. T16/T17：用户拍板 CTRL 直连 5V 常开（省三极管/排线针，接受重启爆音）；随即单板 4 层定稿——连接器/AP2112/3V3_DRV 全废，nFAULT 上 GPIO1，双板隔离改由完整 GND 平面承担。
+12. T18：共享 I2C 挪到 38/39（SCL/SDA），LRCK 顺势移 40——右缘簇内轮转，布局零代价。
 
 ## [S1] Problem
 
@@ -62,6 +63,7 @@ AI 桌面陪伴机器人（spheribot）需要在打样前完成整机硬件方�
 | 摄像头独立 I2C（T14，2026-09-25 用户定稿） | **GPIO43/44 复用为第二组 I2C 专供摄像头** | CAM_SCL=GPIO43、CAM_SDA=GPIO44（I2C1 外设），R24/R25=4.7k 上拉；OV5640 0x3C 移出共享总线（共享总线剩 ES8311/PCA9685×2/MAX17049），J5 的 SIOD/SIOC 改接新总线；UART0 调试功能让位于 USB-Serial-JTAG，空脚收敛为 2 个（GPIO1/3） |
 | 功放 CTRL 常开（T16，2026-09-29 用户定稿） | **CTRL 直连 5V，省 Q2/R20/R21 与跨板控制线** | 接受上电/重启爆音；静音改由 ES8311 DAC mute 负责（深睡前先 mute）；深睡/待机预算 +2mA；PCA9685 CH4 与连接器 pin13 释放 |
 | 单板 4 层（T17，2026-09-29 用户定稿） | **双板合并为单板，4 层 PCB** | 板间连接器 J3/J20、AP2112 与 3V3_DRV 分立轨全部废除——全板单一 3V3（AMS1117）；T11 的双板物理隔离改由**完整 GND 平面 + 功率/音频分区**承担；nFAULT 由测试点改接 GPIO1；空脚剩 GPIO3（strapping 注意电平） |
+| 共享 I2C 挪脚（T18，2026-09-29 用户定稿） | **I2C_SCL=GPIO38、I2C_SDA=GPIO39，I2S_LRCK→GPIO40** | GPIO 矩阵任意映射，三根线仍在右缘 pin31–33 相邻簇；上拉 R9/R10 跟网络走；与 BCLK(47)/MCLK(48)、CAM I2C(43/44) 互不影响 |
 | 器件手册定稿 | U2=TPS5450DDAR（2S→5V，5A）、U3=AMS1117-3.3（5V→3V3）、U8=MAX17049、U5=NS4150B、麦=2 线驻极体、PCA9685 无 RES/无 V+ | TPS5450/AMS1117/MAX17049/NS4150B 引脚与取值均按手册或用户原理图核实；SPH0414 手册不可得→换驻极体 |
 | 5V/3V3 分工 | 5V=DCDC 主轨（电机/舵机/功放），3V3=LDO 逻辑轨 | AMS1117 压差恒 1.7V，热=1.7×I（典型 0.4A→0.68W，SOT-223 θJA≈62°C/W 可散）；输出电容需 ESR（22µF 钽/电解或 MLCC+0.5Ω）防振荡；开关噪声对策见 S2.9 |
 
@@ -286,9 +288,9 @@ flowchart LR
 | 17 | 输入 | CAM_D6 | OV5640 | pin10 |
 | 18 | 输入 | CAM_D7 | OV5640 | pin11 |
 | 21 | 输出 | LCD_DC | GC9A01 | 命令/数据；pin23（SPI 四脚同缘 pin20–23） |
-| 38 | 输出 | I2S_LRCK | ES8311 | I2S0 帧时钟（主）；pin31（**右侧音频/I2C 区**） |
-| 39 | 输出 | I2C_SCL | 共享总线 | ES8311 + PCA9685×2 + MAX17049（OV5640 已独立，T14）；4.7k 上拉 3V3；pin32 |
-| 40 | 双向 | I2C_SDA | 共享总线 | 同上；pin33 |
+| 38 | 双向 | I2C_SCL | 共享总线 | ES8311 + PCA9685×2 + MAX17049（OV5640 已独立，T14）；4.7k 上拉 3V3；pin31（右侧音频/I2C 区，T18 自 GPIO39 移入） |
+| 39 | 双向 | I2C_SDA | 共享总线 | 同上；pin32（T18 自 GPIO40 移入） |
+| 40 | 输出 | I2S_LRCK | ES8311 | I2S0 帧时钟（主）；pin33（T18 自 GPIO38 移入，仍在 DSDIN/ASDOUT 邻位） |
 | 41 | 输出 | I2S_DSDIN | ES8311 | ESP → Codec（放音）；pin34 |
 | 42 | 输入 | I2S_ASDOUT | ES8311 | Codec → ESP（录音/唤醒）；pin35 |
 | 43 | 输出 | CAM_SCL | OV5640 | 摄像头独立 I2C1 时钟（原 UART0 TX）；R24 4.7k 上拉 3V3；pin37（T14） |
@@ -300,7 +302,7 @@ flowchart LR
 | 35–37 | — | NC | Octal PSRAM | 模组占用，不布线 |
 | 26–34（芯片号） | — | — | 未引出 | 模组无此焊盘 |
 
-**布局优化说明（T9/T12/T13，按模组物理边分区，减少飞线交叉）**：DVP 十二字脚集中模组 pin4–19 同侧 → 摄像头排母与屏排母同板缘；SPI 脚（12/13/21）落 pin20–23 与摄像头同缘延伸（pin22=GPIO14→CAM_RST，就近摄像头排母）；**I2S 三脚 + I2C 两脚集中模组 pin31–35 右缘**（38/39/40/41/42），BCLK/MCLK 于 T12 移至**同一右缘** pin24/25（GPIO47/48），与 ES8311、麦、MAX17049、I2C 上拉构成单一音频/I2C 模拟区；慢信号 TILT 落 pin38 底缘且保持 RTC（GPIO1/3 闲置于底缘备用）；**CAM_SCL/CAM_SDA（pin37/36，T14）需从右缘跨到摄像头排母缘**——两根 ≤400kHz 慢线，沿 DVP 组外侧并行、包地走，不与 D0–D7/PCLK 混绞；空脚 GPIO1/3。
+**布局优化说明（T9/T12/T13，按模组物理边分区，减少飞线交叉）**：DVP 十二字脚集中模组 pin4–19 同侧 → 摄像头排母与屏排母同板缘；SPI 脚（12/13/21）落 pin20–23 与摄像头同缘延伸（pin22=GPIO14→CAM_RST，就近摄像头排母）；**I2S 三脚 + I2C 两脚集中模组 pin31–35 右缘**（T18 后 I2C=38/39、I2S LRCK/DSDIN/ASDOUT=40/41/42，仍在同一簇），BCLK/MCLK 于 T12 移至**同一右缘** pin24/25（GPIO47/48），与 ES8311、麦、MAX17049、I2C 上拉构成单一音频/I2C 模拟区；慢信号 TILT 落 pin38 底缘且保持 RTC（GPIO1/3 闲置于底缘备用）；**CAM_SCL/CAM_SDA（pin37/36，T14）需从右缘跨到摄像头排母缘**——两根 ≤400kHz 慢线，沿 DVP 组外侧并行、包地走，不与 D0–D7/PCLK 混绞；空脚 GPIO1/3。
 
 **不占主控 GPIO 的控制线**：功放 **CTRL 直连 5V 常开（T16）**，静音由 ES8311 寄存器负责，跨板控制线已取消；状态灯 **U_SV CH5** → pin14 → 主板 LED1（见 S2.3）；电量 **MAX17049（在驱动子板）** 挂共享 I2C（0x36，经连接器，见 S2.2）；GC9A01 `RES` 用 RC 上电复位（见 S2.5）；DRV8833 `nSLEEP` 本地接 3V3、`nFAULT` 接 GPIO1（T17）。I2S MCLK/BCLK 在 GPIO48/47（T12），**空脚 = GPIO3 一个**（strapping 脚，启用前须外部电平已知）；摄像头 `RESET` 用 GPIO14（T13）、独立 I2C 用 GPIO43/44（T14，见 S2.5）；UART0 默认脚已被占用，**调试/下载走 USB-Serial-JTAG**（S2.3）。
 
@@ -454,3 +456,4 @@ flowchart LR
 - [x] T15: 功放换型 NS4150B（用户定稿 2026-09-25；2026-09-29 用户原理图收尾） — acceptance: S2.4/S2.7/S2.8/S2.10 更新——U5 PAM8302A→NS4150B（3W，5V）；引脚序 1CTRL/2Bypass/3INP/4INN/5VoN/6VCC/7GND/8VoP 与差分输入按用户原理图核实；CTRL 接法经标准 PNP 审查后由 T16 改为直连 5V 常开；BOM 补 C_BYP/C_AMP；**问题④关闭**；BOM/采购表/预算表/框图同步 (covers: S2.4, S2.7, S2.8, S2.10; depends: T14)
 - [x] T16: 功放 CTRL 常开（用户定稿 2026-09-29） — acceptance: S2.1/S2.4/S2.6/S2.7/S2.8 更新——CTRL 直连 5V，删 Q2/R20/R21 与跨板 AMP_SD 线，连接器 pin13 与 PCA CH4 释放；静音改由 ES8311 DAC mute；深睡/待机预算 +2mA（17–42/32–62mA） (covers: S2.1, S2.4, S2.6, S2.7, S2.8; depends: T15)
 - [x] T17: 单板 4 层合并（用户定稿 2026-09-29） — acceptance: S1/S2.1/S2.2/S2.6/S2.7/S2.8/S2.9/S2.10 更新——双板并单板，4 层叠层（L2 完整 GND）；J3/J20/AP2112/3V3_DRV 废除，全板单一 3V3；nFAULT→GPIO1；BOM/采购表/网络索引合并重生成 (covers: S1, S2.1, S2.2, S2.6, S2.7, S2.8, S2.9, S2.10; depends: T16)
+- [x] T18: 共享 I2C 挪脚（用户定稿 2026-09-29） — acceptance: S2.7 更新——I2C_SCL=GPIO38(pin31)、I2C_SDA=GPIO39(pin32)，I2S_LRCK 移 GPIO40(pin33)，三线保持右缘相邻簇；R9/R10 上拉随网络；网络索引与决策表同步 (covers: S2.7; depends: T17)
