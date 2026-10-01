@@ -131,8 +131,8 @@ J1 为 Type-C 符号（A/B 行编号）。
 | 21 | IO13 | LCD_MOSI |
 | 22 | IO14 | CAM_RST |
 | 23 | IO21 | LCD_DC |
-| 24 | IO47 | I2S_BCLK |
-| 25 | IO48 | I2S_MCLK |
+| 24 | IO47 | CAM_SDA |
+| 25 | IO48 | CAM_SCL |
 | 26 | IO45 | （NC 不接） |
 | 27 | IO0 | BOOT |
 | 28 | IO35 | （NC 不接） |
@@ -143,8 +143,8 @@ J1 为 Type-C 符号（A/B 行编号）。
 | 33 | IO40 | I2S_LRCK |
 | 34 | IO41 | I2S_DSDIN |
 | 35 | IO42 | I2S_ASDOUT |
-| 36 | IO44 | CAM_SDA |
-| 37 | IO43 | CAM_SCL |
+| 36 | IO44 | I2S_BCLK |
+| 37 | IO43 | I2S_MCLK |
 | 38 | IO2 | TILT |
 | 39 | IO1 | nFAULT |
 | 40 | GND | GND |
@@ -429,7 +429,7 @@ J1 为 Type-C 符号（A/B 行编号）。
 
 **本模块阻容/小件速查**：R22=10k, C30=1uF
 
-### 6. 摄像头 OV5640（含 PWDN 下拉、RST 上拉与独立 I2C 上拉；T13：RESET 进连接器，T14：专用 I2C=GPIO43/44）
+### 6. 摄像头 OV5640（含 PWDN 下拉、RST 上拉与独立 I2C 上拉；T13：RESET 进连接器，T14/T19：专用 I2C=GPIO48/47）
 
 #### J5 — HDR18（值：OV5640）
 
@@ -568,8 +568,8 @@ J1 为 Type-C 符号（A/B 行编号）。
 | CAM_PCLK | J5.9 9, U1.12 IO8 |
 | CAM_PWDN | J5.12 12, R19.1, U1.19 IO11 |
 | CAM_RST | J5.17 17, R23.2, U1.22 IO14 |
-| CAM_SCL | J5.14 14, R24.1, U1.37 IO43 |
-| CAM_SDA | J5.13 13, R25.1, U1.36 IO44 |
+| CAM_SCL | J5.14 14, R24.1, U1.25 IO48 |
+| CAM_SDA | J5.13 13, R25.1, U1.24 IO47 |
 | CAM_VSYNC | J5.11 11, U1.18 IO10 |
 | CAREF | C14.1, U4.15 ADCVREF |
 | CC1 | J1.A5(CC1), R16.1 |
@@ -581,10 +581,10 @@ J1 为 Type-C 符号（A/B 行编号）。
 | I2C_SCL | R9.1, U1.31 IO38, U4.1 CCLK, U11.26 SCL, U12.26 SCL, U8.7 SCL |
 | I2C_SDA | R10.1, U1.32 IO39, U4.19 CDATA, U11.27 SDA, U12.27 SDA, U8.8 SDA |
 | I2S_ASDOUT | U1.35 IO42, U4.7 ASDOUT |
-| I2S_BCLK | U1.24 IO47, U4.6 SCLK |
+| I2S_BCLK | U1.36 IO44, U4.6 SCLK |
 | I2S_DSDIN | U1.34 IO41, U4.9 DSDIN |
 | I2S_LRCK | U1.33 IO40, U4.8 LRCK |
-| I2S_MCLK | U1.25 IO48, U4.2 MCLK |
+| I2S_MCLK | U1.37 IO43, U4.2 MCLK |
 | LCD_DC | J4.6 6, U1.23 IO21 |
 | LCD_MOSI | J4.4 4, U1.21 IO13 |
 | LCD_RES | C30.1, J4.5 5, R22.2 |
