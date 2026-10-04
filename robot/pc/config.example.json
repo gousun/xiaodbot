@@ -1,0 +1,65 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8765
+  },
+  "llm": {
+    "base_url": "https://api.deepseek.com",
+    "api_key": "sk-REPLACE_ME",
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "temperature": 0.7,
+    "max_tokens": 200,
+    "system_prompt": "你是履带式桌面机器人小球的对话大脑。回答简短、口语化、亲切，通常控制在 50 字以内。只依据给你的记忆块与近期对话作答，不要编造事实。",
+    "thinking": "disabled",
+    "history_turns": 8,
+    "history_window_sec": 600
+  },
+  "agent": {
+    "base_url": "https://api.deepseek.com",
+    "api_key": "sk-REPLACE_ME",
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "temperature": 0.3,
+    "thinking": "enabled",
+    "idle_interval_sec": 600,
+    "max_regenerate": 3
+  },
+  "tts": {
+    "provider": "mimo",
+    "base_url": "https://api.xiaomimimo.com/v1",
+    "api_key": "sk-REPLACE_ME",
+    "model": "mimo-v2.5-tts",
+    "voice": "mimo_default",
+    "timeout": 60,
+    "ui_volume": 25
+  },
+  "asr": {
+    "provider": "mimo",
+    "language": "zh",
+    "base_url": "https://api.xiaomimimo.com/v1",
+    "api_key": "sk-REPLACE_ME",
+    "model": "mimo-v2.5-asr",
+    "timeout": 60
+  },
+  "laya": {
+    "enabled": true,
+    "base_url": "http://127.0.0.1:7861",
+    "timeout": 10,
+    "max_depth": 4,
+    "min_top_prob": 0.25,
+    "min_margin_ratio": 1.5,
+    "need_agent_threshold": 0.5,
+    "shortlist_k": 20,
+    "use_shortlist": true,
+    "unavailable_policy": "agent"
+  },
+  "memory": {
+    "db_path": "memory.db"
+  },
+  "ui": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "open_browser": true
+  }
+}

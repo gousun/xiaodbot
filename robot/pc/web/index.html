@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小 S — 瓦力机器人控制台</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="status-bar">
+  <span class="brand">小 S 控制台</span>
+  <span class="status-item"><span id="laya-dot" class="dot offline"></span><span id="laya-label">Laya 离线</span></span>
+  <span class="status-item" id="mem-count">记忆 0 条</span>
+  <span class="status-item" id="current-action">动作：无</span>
+  <span class="status-item" id="current-expression">表情：无</span>
+  <label class="status-item"><input type="checkbox" id="skeleton-toggle"> 骨架调试</label>
+  <label class="status-item"><input type="checkbox" id="voice-on" checked> 语音朗读</label>
+  <button id="settings-btn" type="button" class="status-item">⚙ 设置</button>
+</header>
+
+<main>
+  <section id="stage">
+    <!-- 整机（0014 重构）：头（240×240 圆屏）≈ 整体高度 1/3，方形大机身压在
+         两条对称履带上，双臂两段式从肩部向外下方伸出、末端夹爪。
+         圆屏就是机器人的眼睛+嘴，渲染完全由 expression spec 驱动。 -->
+    <svg id="robot-svg" viewBox="-10 0 340 640" role="img" aria-label="小 S 机器人整机">
+      <defs>
+        <clipPath id="face-clip"><circle cx="160" cy="120" r="118"/></clipPath>
+        <radialGradient id="screen-vignette" cx="50%" cy="45%" r="68%">
+          <stop offset="55%" stop-color="rgba(0,0,0,0)"/>
+          <stop offset="100%" stop-color="rgba(0,0,0,0.5)"/>
+        </radialGradient>
+      </defs>
+
+      <!-- 车身组：turn/linear 的整体转向/位移作用在这组上（履带+脖子+机身+双臂+头） -->
+      <g id="body">
+        <!-- 履带（几何对称，置于机身底部承重）：齿纹带 + 内部圆轮 -->
+        <g id="tracks">
+          <g id="track-left">
+            <rect x="38" y="452" width="88" height="168" rx="32" fill="#2a333f" stroke="#4a5867" stroke-width="3"/>
+            <g id="track-left-ribs"></g>
+            <circle cx="64" cy="516" r="17" fill="#1a212b" stroke="#566680" stroke-width="3"/>
+            <circle cx="100" cy="516" r="17" fill="#1a212b" stroke="#566680" stroke-width="3"/>
+            <circle cx="82" cy="584" r="13" fill="#1a212b" stroke="#566680" stroke-width="3"/>
+          </g>
+          <g id="track-right">
+            <rect x="194" y="452" width="88" height="168" rx="32" fill="#2a333f" stroke="#4a5867" stroke-width="3"/>
+            <g id="track-right-ribs"></g>
+            <circle cx="220" cy="516" r="17" fill="#1a212b" stroke="#566680" stroke-width="3"/>
+            <circle cx="256" cy="516" r="17" fill="#1a212b" stroke="#566680" stroke-width="3"/>
+            <circle cx="238" cy="584" r="13" fill="#1a212b" stroke="#566680" stroke-width="3"/>
+          </g>
+        </g>
+
+        <!-- 脖子/颈关节（明显可见） -->
+        <rect id="neck" x="138" y="234" width="44" height="46" rx="9" fill="#3c4859" stroke="#8fa3bd" stroke-width="2"/>
+        <circle cx="160" cy="258" r="12" fill="#566680" stroke="#8fa3bd" stroke-width="2"/>
+
+        <!-- 方形大机身（亮一档灰 + 浅色描边，与深底拉开） -->
+        <rect id="torso" x="70" y="280" width="180" height="222" rx="26" fill="#566680" stroke="#9db1cc" stroke-width="3"/>
+        <rect x="98" y="312" width="124" height="66" rx="10" fill="#182029" stroke="#3a4656" stroke-width="2"/>
+        <circle id="chest-light" cx="160" cy="345" r="10" fill="#7CE0FF"/>
+        <rect x="98" y="396" width="124" height="12" rx="6" fill="#3a4656"/>
+
+        <!-- 双臂：肩（外展）→ 肘（升降）→ 末端夹爪，亮色、不与履带/机身混 -->
+        <g id="arm-left">
+          <rect x="70" y="308" width="16" height="80" rx="8" fill="#7b8fa8" stroke="#9db1cc" stroke-width="2"/>
+          <circle cx="78" cy="310" r="14" fill="#93a8c4" stroke="#c3d2e4" stroke-width="2"/>
+          <g id="forearm-left">
+            <circle cx="78" cy="388" r="10" fill="#93a8c4" stroke="#c3d2e4" stroke-width="2"/>
+            <rect x="70" y="386" width="16" height="62" rx="8" fill="#7b8fa8" stroke="#9db1cc" stroke-width="2"/>
+            <g id="hand-left">
+              <rect x="66" y="448" width="24" height="10" rx="3" fill="#b8c8dd"/>
+              <rect id="hand-left-finger-a" x="65" y="456" width="9" height="18" rx="3" fill="#c3d2e4"/>
+              <rect id="hand-left-finger-b" x="82" y="456" width="9" height="18" rx="3" fill="#c3d2e4"/>
+            </g>
+          </g>
+        </g>
+        <g id="arm-right">
+          <rect x="234" y="308" width="16" height="80" rx="8" fill="#7b8fa8" stroke="#9db1cc" stroke-width="2"/>
+          <circle cx="242" cy="310" r="14" fill="#93a8c4" stroke="#c3d2e4" stroke-width="2"/>
+          <g id="forearm-right">
+            <circle cx="242" cy="388" r="10" fill="#93a8c4" stroke="#c3d2e4" stroke-width="2"/>
+            <rect x="234" y="386" width="16" height="62" rx="8" fill="#7b8fa8" stroke="#9db1cc" stroke-width="2"/>
+            <g id="hand-right">
+              <rect x="230" y="448" width="24" height="10" rx="3" fill="#b8c8dd"/>
+              <rect id="hand-right-finger-a" x="229" y="456" width="9" height="18" rx="3" fill="#c3d2e4"/>
+              <rect id="hand-right-finger-b" x="246" y="456" width="9" height="18" rx="3" fill="#c3d2e4"/>
+            </g>
+          </g>
+        </g>
+
+        <!-- 头：240×240 圆屏（眼睛+嘴），随 head_lift 绕颈关节转动 -->
+        <g id="head">
+          <circle cx="160" cy="120" r="118" fill="#0a0e14" stroke="#9db1cc" stroke-width="4"/>
+          <g id="face" clip-path="url(#face-clip)">
+            <circle cx="160" cy="120" r="114" fill="#0a0e14"/>
+            <g id="eye-left" transform="translate(118,104)">
+              <g class="eye-inner" id="eye-left-inner">
+                <ellipse class="eye-ball" rx="18" ry="25" fill="#7CE0FF"/>
+                <ellipse class="eye-pupil" rx="7.5" ry="10" fill="#0a0e14"/>
+              </g>
+            </g>
+            <g id="eye-right" transform="translate(202,104)">
+              <g class="eye-inner" id="eye-right-inner">
+                <ellipse class="eye-ball" rx="18" ry="25" fill="#7CE0FF"/>
+                <ellipse class="eye-pupil" rx="7.5" ry="10" fill="#0a0e14"/>
+              </g>
+            </g>
+            <g id="mouth-g" transform="translate(160,172)">
+              <path id="mouth-curve" d="M -26 0 Q 0 12 26 0" fill="none" stroke="#7CE0FF" stroke-width="8" stroke-linecap="round"/>
+              <ellipse id="mouth-open-e" cx="0" cy="2" rx="15" ry="0" fill="#0a0e14" stroke="#7CE0FF" stroke-width="5"/>
+            </g>
+            <circle cx="160" cy="120" r="114" fill="url(#screen-vignette)"/>
+          </g>
+          <circle id="screen-glow" cx="160" cy="120" r="113" fill="none" stroke="#7CE0FF30" stroke-width="10"/>
+          <circle cx="160" cy="120" r="118" fill="none" stroke="#9db1cc" stroke-width="4"/>
+        </g>
+      </g>
+
+      <g id="skeleton-overlay" hidden>
+        <text id="dbg-left-abduct" x="-6" y="16" class="dbg"></text>
+        <text id="dbg-left-lift" x="-6" y="634" class="dbg"></text>
+        <text id="dbg-right-abduct" x="252" y="16" class="dbg"></text>
+        <text id="dbg-right-lift" x="252" y="634" class="dbg"></text>
+        <text id="dbg-head" x="120" y="634" class="dbg"></text>
+      </g>
+    </svg>
+
+    <div id="action-hud" hidden>
+      <span id="action-name"></span>
+      <div id="progress"><div id="progress-fill"></div></div>
+    </div>
+  </section>
+
+  <section id="chat-panel">
+    <h2>对话</h2>
+    <div id="history"></div>
+    <div id="satisfaction-row" hidden>
+      <span>这个动作满意吗？</span>
+      <button id="sat-ok" type="button">满意</button>
+      <button id="sat-bad" type="button">不满意</button>
+      <div id="feedback-row" hidden>
+        <input id="feedback-input" type="text" placeholder="不满意的原因（可留空）">
+        <button id="feedback-send" type="button">提交</button>
+      </div>
+    </div>
+    <div id="route-viz" hidden>
+      <h3>路由过程</h3>
+      <div id="route-lines"></div>
+    </div>
+    <form id="input-form" autocomplete="off">
+      <input id="text-input" type="text" placeholder="跟小 S 说点什么，回车发送" maxlength="200">
+      <button type="submit">发送</button>
+    </form>
+  </section>
+
+  <aside id="side-panel">
+    <div id="memory-panel">
+      <h2>记忆库</h2>
+      <form id="search-form" autocomplete="off">
+        <input id="search-input" type="text" placeholder="搜索记忆（标题/关键词/备注）">
+        <button type="submit">搜索</button>
+      </form>
+      <div id="memory-results"></div>
+      <div id="memory-tree"></div>
+    </div>
+    <div id="agent-panel">
+      <h2>Agent</h2>
+      <button id="organize-btn" type="button">手动整理记忆</button>
+      <div id="organize-result"></div>
+      <h3>最近任务</h3>
+      <div id="agent-jobs"></div>
+    </div>
+  </aside>
+</main>
+
+<!-- 设置抽屉（0013）：手动填写 ASR/TTS/LLM/Agent/Laya 的 url 与 api key -->
+<div id="settings-drawer" hidden>
+  <div class="drawer-head">
+    <h2>⚙ 设置</h2>
+    <button id="settings-close" type="button">✕</button>
+  </div>
+  <p class="drawer-hint">密钥已打码显示；保持打码值提交＝不修改。含密钥的改动需要重启进程生效。</p>
+  <div id="settings-form"></div>
+  <button id="settings-save" type="button">保存设置</button>
+  <div id="settings-result"></div>
+</div>
+
+<div id="error-line" hidden></div>
+<script src="robot.js"></script>
+</body>
+</html>

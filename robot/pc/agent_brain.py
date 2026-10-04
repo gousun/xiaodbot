@@ -1,0 +1,868 @@
+"""Decision agent: thinking-ON tool-calling loop over the memory store
+(ROBOT-PROCESSING-STAGE §6).
+
+Trigger points: MISS (create index/memory/action), idle & manual organizing,
+and regeneration after a rejected action.  Every run writes an ``agent_job``
+row (``failed`` on exceptions too) via :class:`memory_store.MemoryStore`.
+
+Two pieces:
+
+* :class:`AgentLLMClient` — NON-streaming OpenAI-compatible chat completions
+  with ``tools``/``tool_choice="auto"`` and ``extra_body={"thinking":
+  {"type": "enabled"}}`` (the agent MUST think; the plain replier in
+  :mod:`llm_reply` is the opposite).  Prefers the ``openai`` package, falls
+  back to stdlib urllib (mirroring :mod:`llm_cloud`).
+* :class:`AgentBrain` — the tool-call loop: system prompt per trigger, strict
+  OpenAI message ordering (every assistant ``tool_calls`` message is followed
+  by matching ``role="tool"`` messages), tool results folded back as JSON
+  strings, loop ends on ``finish`` / content-only reply / ``max_steps``.
+
+Stdlib only plus the in-repo :mod:`memory_store` / :mod:`action_model`.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import socket
+import urllib.error
+import urllib.request
+from datetime import datetime
+from typing import Any, Mapping, Sequence
+
+import action_model
+import expression_model
+import memory_store
+from memory_store import MemoryStore
+
+log = logging.getLogger("xiaozhi.agent")
+
+DEFAULT_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
+DEFAULT_MODEL = "doubao-seed-2-1-lite-260915"
+DEFAULT_TEMPERATURE = 0.3
+DEFAULT_TIMEOUT = 60.0
+# 兜底回复：模型没给出可用 reply_text 时对用户说的话（0016）
+DEFAULT_MISS_REPLY = "好呀，我在呢。"
+
+AGENT_SYSTEM_PROMPT = (
+    "你是履带机器人小 S 的决策 agent，可以调用工具查看和修改记忆库"
+    "（建索引、写记忆、造动作/表情、整理重复）。所有结论只依据工具返回的事实，不要编造。"
+    "给用户的回复要短、口语化，通常 50 字以内。"
+    "回复要配一个合适的表情：可调用 build_expression 生成，或在 create_memory/update_memory "
+    "的 expression 参数里直接用内置表情名；表情要跟语气一致。"
+)
+TRIGGER_INSTRUCTIONS: dict[str, str] = {
+    "miss": "用户刚才的话没有命中任何记忆。请判断是否值得建新记忆：值得就建索引+记忆+动作；不值得就直接简短回复。收尾**必须**调用 finish：reply_text 写「你要直接对用户说的那句话」（口语、50 字以内、不要提记忆/索引/工具这些内部词），summary 写你做了什么改动。",
+    "idle": "现在是空闲整理时间。请：合并重复记忆、给空 description 的索引节点补描述、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
+    "manual": "用户手动触发了整理。请：合并重复记忆、给空 description 的索引节点补描述、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
+    "regenerate": "上一次生成的动作被用户拒绝了。请用 build_action 生成一个与上次明显不同的动作，用 build_expression 换一个相配的表情，并给出新的简短回复。",
+}
+
+
+class AgentLLMError(RuntimeError):
+    """Raised when the agent LLM request fails (never swallowed)."""
+
+
+# --- non-streaming tool-calling client -------------------------------------
+
+class AgentLLMClient:
+    """Sync ``POST /chat/completions`` with tools; openai package or urllib."""
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        model: str,
+        temperature: float = DEFAULT_TEMPERATURE,
+        thinking: str = "enabled",
+        timeout: float = DEFAULT_TIMEOUT,
+        max_tokens: int | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key
+        self.model = model
+        self.temperature = temperature
+        self.thinking = thinking
+        self.timeout = timeout
+        self.max_tokens = max_tokens
+
+    def complete(self, messages: list[dict], tools: list[dict] | None = None) -> dict:
+        """One non-streaming call; returns a normalized assistant message."""
+        try:
+            from openai import OpenAI  # lazy: optional dependency
+        except ImportError:
+            return self._complete_urllib(messages, tools)
+        try:
+            client = OpenAI(base_url=self.base_url or None, api_key=self.api_key, timeout=self.timeout)
+            kwargs: dict[str, Any] = {
+                "model": self.model,
+                "messages": messages,
+                "temperature": self.temperature,
+                "stream": False,
+                "extra_body": {"thinking": {"type": self.thinking}},
+            }
+            if tools:
+                kwargs["tools"] = tools
+                kwargs["tool_choice"] = "auto"
+            if self.max_tokens is not None:
+                kwargs["max_tokens"] = self.max_tokens
+            response = client.chat.completions.create(**kwargs)
+            return self._normalize_object_message(response.choices[0].message)
+        except AgentLLMError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise AgentLLMError(f"agent LLM request failed: {exc}") from exc
+
+    def _complete_urllib(self, messages: list[dict], tools: list[dict] | None) -> dict:
+        url = self.base_url + "/chat/completions"
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": self.temperature,
+            "stream": False,
+            "thinking": {"type": self.thinking},  # extra_body 键平铺进 body
+        }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        if self.max_tokens is not None:
+            body["max_tokens"] = self.max_tokens
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.api_key}",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")
+            except Exception:  # noqa: BLE001
+                pass
+            raise AgentLLMError(f"agent LLM HTTP {exc.code}: {detail or exc.reason}") from exc
+        except (urllib.error.URLError, socket.timeout, OSError) as exc:
+            raise AgentLLMError(f"agent LLM request failed: {exc}") from exc
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AgentLLMError(f"agent LLM returned invalid JSON: {exc}") from exc
+        choices = data.get("choices") if isinstance(data, dict) else None
+        if not choices:
+            raise AgentLLMError("agent LLM response has no choices")
+        return self._normalize_dict_message(choices[0].get("message") or {})
+
+    @staticmethod
+    def _normalize_object_message(message: Any) -> dict:
+        tool_calls = []
+        for call in getattr(message, "tool_calls", None) or []:
+            fn = getattr(call, "function", None)
+            tool_calls.append(
+                {
+                    "id": getattr(call, "id", "") or "",
+                    "type": getattr(call, "type", "function") or "function",
+                    "function": {
+                        "name": getattr(fn, "name", "") or "",
+                        "arguments": getattr(fn, "arguments", "") or "",
+                    },
+                }
+            )
+        return {"role": "assistant", "content": getattr(message, "content", None), "tool_calls": tool_calls}
+
+    @staticmethod
+    def _normalize_dict_message(message: Mapping[str, Any]) -> dict:
+        tool_calls = []
+        for call in message.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            fn = call.get("function") or {}
+            tool_calls.append(
+                {
+                    "id": str(call.get("id") or ""),
+                    "type": str(call.get("type") or "function"),
+                    "function": {"name": str(fn.get("name") or ""), "arguments": str(fn.get("arguments") or "")},
+                }
+            )
+        return {"role": "assistant", "content": message.get("content"), "tool_calls": tool_calls}
+
+
+# --- tool schemas ------------------------------------------------------------
+
+def _tool(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {"type": "object", "properties": properties, "required": required or []},
+        },
+    }
+
+
+AGENT_TOOLS: list[dict] = [
+    _tool("list_index_tree", "列出整个记忆索引树（嵌套结构，含每个节点的记忆数）", {}),
+    _tool(
+        "search_memory",
+        "按关键词子串搜索记忆条目",
+        {"query": {"type": "string", "description": "搜索词"}, "limit": {"type": "integer", "description": "上限，默认 5"}},
+        ["query"],
+    ),
+    _tool("get_index_node", "查看单个索引节点详情", {"path": {"type": "string", "description": "索引路径"}}, ["path"]),
+    _tool(
+        "create_index_node",
+        "创建索引节点；缺失的父层会自动补建",
+        {
+            "path": {"type": "string", "description": "索引路径，如 greeting/hello"},
+            "label": {"type": "string", "description": "给路由用的短标识（英文/拼音）"},
+            "description": {"type": "string", "description": "给路由用的中文描述"},
+            "parent_path": {"type": "string", "description": "可省略；父路径（默认从 path 推导）"},
+        },
+        ["path", "label", "description"],
+    ),
+    _tool(
+        "update_index_node",
+        "更新索引节点的 label/description",
+        {"path": {"type": "string"}, "label": {"type": "string"}, "description": {"type": "string"}},
+        ["path"],
+    ),
+    _tool(
+        "create_memory",
+        "往某个索引节点下写一条记忆",
+        {
+            "index_path": {"type": "string", "description": "已存在的索引路径"},
+            "title": {"type": "string"},
+            "reply_text": {"type": "string", "description": "可复用的回复"},
+            "keywords": {"type": "string", "description": "逗号分隔关键词"},
+            "action": {"type": "object", "description": "ActionSpec，可省略（记忆不一定有动作）"},
+            "expression": {"type": ["string", "object"],
+                           "description": "表情：内置表情名（happy/sad/angry/sleepy 等）或完整 expression spec；省略＝无表情"},
+            "need_agent": {"type": "boolean", "description": "该记忆是否强制走 agent"},
+            "notes": {"type": "string"},
+        },
+        ["index_path", "title"],
+    ),
+    _tool(
+        "update_memory",
+        "更新记忆字段（title/keywords/reply_text/action/expression/need_agent/notes/satisfaction）",
+        {
+            "memory_id": {"type": "integer"},
+            "title": {"type": "string"},
+            "keywords": {"type": "string"},
+            "reply_text": {"type": "string"},
+            "action": {"type": "object", "description": "ActionSpec 或 null（清除动作）"},
+            "expression": {"type": ["string", "object", "null"],
+                           "description": "内置表情名/spec；null＝清除表情"},
+            "need_agent": {"type": "boolean"},
+            "notes": {"type": "string"},
+        },
+        ["memory_id"],
+    ),
+    _tool("delete_memory", "删除一条记忆", {"memory_id": {"type": "integer"}}, ["memory_id"]),
+    _tool(
+        "build_action",
+        "生成动作：先用内置动作做基底（name_hint 指定，或按 description 语义挑选），可用 spec 覆盖关键帧；产出必须通过校验，不通过会把错误列表返回给你重试",
+        {
+            "description": {"type": "string", "description": "想要的动作描述"},
+            "name_hint": {"type": "string", "description": "内置动作名提示（wave/nod/forward…）"},
+            "spec": {"type": "object", "description": "完整 ActionSpec 覆盖（给了就以它为准）"},
+        },
+        ["description"],
+    ),
+    _tool(
+        "build_expression",
+        "生成表情：按 description 从内置表情里挑最贴切的做基底（name_hint 可指定），可用 overrides 微调 eyes/mouth/color/animation 字段；产出必须通过校验，不通过会把错误列表返回给你重试",
+        {
+            "description": {"type": "string", "description": "想要的表情描述，如“被夸了很开心”"},
+            "name_hint": {"type": "string", "description": "内置表情名提示（happy/angry/sleepy…）"},
+            "overrides": {"type": "object", "description": "字段微调，如 {\"eyes\":{\"openness\":0.4},\"color\":\"#FFB84D\"}"},
+        },
+        ["description"],
+    ),
+    _tool(
+        "finish",
+        "收尾：提交你要对用户说的话 + 本次任务的内部总结",
+        {
+            "reply_text": {
+                "type": "string",
+                "description": "你要直接对用户说的那一句话（口语、简短、50 字以内；不要提记忆/索引/工具这些内部词）",
+            },
+            "summary": {
+                "type": "string",
+                "description": "给日志看的内部总结：你做了哪些改动。这不是对用户说的话",
+            },
+        },
+        ["reply_text"],
+    ),
+]
+
+
+# --- helpers -----------------------------------------------------------------
+
+def _clean_str(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _clean_text(text: Any) -> str:
+    if not isinstance(text, str):
+        return ""
+    result = text.strip()
+    for left, right in (('"', '"'), ("“", "”")):
+        if len(result) >= 2 and result.startswith(left) and result.endswith(right):
+            result = result[1:-1].strip()
+            break
+    while "\n\n" in result:
+        result = result.replace("\n\n", "\n")
+    return result
+
+
+def _history_turns(history: Sequence[Mapping[str, str]] | None) -> list[tuple[str, str]]:
+    turns: list[tuple[str, str]] = []
+    for turn in history or []:
+        if not isinstance(turn, Mapping):
+            continue
+        role = turn.get("role")
+        content = turn.get("content")
+        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+            turns.append((role, content.strip()))
+    return turns
+
+
+def _to_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return datetime.fromisoformat(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def should_run_idle(last_run_ts: Any, now_ts: Any, interval_sec: Any) -> bool:
+    """True when an idle organize run is due (design §6).  Never ran / bad
+    timestamps / non-positive interval all mean "run it"."""
+    try:
+        interval = float(interval_sec)
+    except (TypeError, ValueError):
+        return True
+    if interval <= 0:
+        return True
+    last = _to_datetime(last_run_ts)
+    if last is None:
+        return True
+    now = _to_datetime(now_ts) or datetime.now()
+    return (now - last).total_seconds() >= interval
+
+
+def load_agent_config(config: Mapping[str, Any] | None = None, path: str = "config.json") -> dict:
+    """Merge config.json's ``agent`` section over module defaults; missing
+    pieces never raise.  NOTE: the ``thinking`` key is ignored — the agent
+    forces ``"enabled"``."""
+    section: Any = {}
+    if isinstance(config, Mapping):
+        section = config.get("agent", {})
+    else:
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                full = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            full = {}
+        if isinstance(full, dict):
+            section = full.get("agent", {})
+    if not isinstance(section, dict):
+        section = {}
+    # 凭证回退：真实 config.json 里通常只有 llm 段（agent 段是可选的）。
+    # agent 段没给 base_url/api_key/model 时沿用 llm 段，否则 agent 会拿空 key 直接失败
+    # （Lead 用真 ARK key 冒烟时踩到：AgentLLMError: Missing credentials）。
+    _source = config if isinstance(config, Mapping) else (full if isinstance(full, dict) else {})
+    _cand = _source.get("llm") if isinstance(_source, dict) else None
+    llm_section: dict[str, Any] = _cand if isinstance(_cand, dict) else {}
+    merged: dict[str, Any] = {
+        "base_url": DEFAULT_BASE_URL,
+        "api_key": "",
+        "model": DEFAULT_MODEL,
+        "temperature": DEFAULT_TEMPERATURE,
+        "timeout": DEFAULT_TIMEOUT,
+        "max_tokens": None,
+    }
+    for key, default in merged.items():
+        value = section.get(key)
+        if value is None and key in ("base_url", "api_key", "model"):
+            value = llm_section.get(key)
+        if value is None:
+            continue
+        merged[key] = value
+    try:
+        merged["temperature"] = float(merged["temperature"])
+    except (TypeError, ValueError):
+        merged["temperature"] = DEFAULT_TEMPERATURE
+    try:
+        merged["timeout"] = float(merged["timeout"])
+    except (TypeError, ValueError):
+        merged["timeout"] = DEFAULT_TIMEOUT
+    if merged["max_tokens"] is not None:
+        try:
+            merged["max_tokens"] = int(merged["max_tokens"])
+        except (TypeError, ValueError):
+            merged["max_tokens"] = None
+    return merged
+
+
+# --- the brain ---------------------------------------------------------------
+
+_MUTATION_TOOLS = frozenset(
+    {"create_index_node", "update_index_node", "create_memory", "update_memory", "delete_memory"}
+)
+
+
+class AgentBrain:
+    """Tool-calling agent over :class:`memory_store.MemoryStore` (design §6)."""
+
+    def __init__(
+        self,
+        store: MemoryStore,
+        *,
+        client: Any = None,
+        config: Mapping[str, Any] | None = None,
+        client_factory: Any = None,
+        max_steps: int = 8,
+    ) -> None:
+        self._store = store
+        self._client = client
+        self._config = config
+        self._client_factory = client_factory
+        self._max_steps = max(1, int(max_steps))
+        self._handlers: dict[str, Any] = {
+            "list_index_tree": self._tool_list_index_tree,
+            "search_memory": self._tool_search_memory,
+            "get_index_node": self._tool_get_index_node,
+            "create_index_node": self._tool_create_index_node,
+            "update_index_node": self._tool_update_index_node,
+            "create_memory": self._tool_create_memory,
+            "update_memory": self._tool_update_memory,
+            "delete_memory": self._tool_delete_memory,
+            "build_action": self._tool_build_action,
+            "build_expression": self._tool_build_expression,
+            "finish": self._tool_finish,
+        }
+
+    # --- entry points ------------------------------------------------------
+
+    def run(self, user_text: str, *, trigger: str = "miss", context: Mapping[str, Any] | None = None,
+            history: Sequence[Mapping[str, str]] | None = None) -> dict:
+        """Core loop; writes an agent_job row (done / failed) around it."""
+        job_id = self._store.start_agent_job(trigger)
+        try:
+            result, transcript = self._run_loop(user_text, trigger=trigger, context=context, history=history)
+        except BaseException as exc:  # noqa: BLE001 - job must be closed as failed
+            try:
+                self._store.finish_agent_job(job_id, "failed", f"{type(exc).__name__}: {exc}", "")
+            except Exception:  # noqa: BLE001 - never mask the original error
+                log.exception("failed to close agent job %s", job_id)
+            raise
+        summary = result["summary"]
+        self._store.finish_agent_job(job_id, "done", summary, json.dumps(transcript, ensure_ascii=False))
+        result["job_id"] = job_id
+        return result
+
+    def handle_miss(self, user_text: str, *, history: Sequence[Mapping[str, str]] | None = None) -> dict:
+        return self.run(user_text, trigger="miss", history=history)
+
+    def organize(self, trigger: str = "idle") -> dict:
+        return self.run("", trigger=trigger)
+
+    def regenerate(self, user_text: str, previous_action: Any, feedback: str = "", *,
+                   history: Sequence[Mapping[str, str]] | None = None,
+                   previous_expression: Any = None) -> dict:
+        return self.run(
+            user_text,
+            trigger="regenerate",
+            context={"previous_action": previous_action, "feedback": feedback,
+                     "previous_expression": previous_expression},
+            history=history,
+        )
+
+    # --- loop ----------------------------------------------------------------
+
+    def _system_prompt(self, trigger: str) -> str:
+        return AGENT_SYSTEM_PROMPT + TRIGGER_INSTRUCTIONS.get(trigger, "")
+
+    def _build_user_content(self, user_text: str, trigger: str, context: Mapping[str, Any] | None) -> str:
+        context = context or {}
+        if trigger == "regenerate":
+            previous = context.get("previous_action")
+            feedback = context.get("feedback") or ""
+            previous_expression = context.get("previous_expression")
+            action_json = json.dumps(previous, ensure_ascii=False) if previous is not None else "（无）"
+            expression_json = (
+                json.dumps(previous_expression, ensure_ascii=False)
+                if previous_expression is not None else "（无）"
+            )
+            return (
+                "上次生成的动作被用户拒绝了。\n"
+                f"上次动作 JSON：{action_json}\n"
+                f"上次表情 JSON：{expression_json}\n"
+                f"拒绝原因：{feedback or '（用户未说明）'}\n"
+                f"用户原话：{user_text}\n"
+                "请用 build_action 生成一个和上次明显不一样的动作，"
+                "用 build_expression 换一个相配的表情，并给出新的简短回复。"
+            )
+        if trigger in ("idle", "manual"):
+            return "请开始整理记忆库，用工具实际修改，并用 finish 汇总你做的每一处修改。"
+        return f"用户说：{user_text}"
+
+    def _ensure_client(self) -> Any:
+        if self._client is None:
+            cfg = load_agent_config(self._config)
+            factory = self._client_factory or AgentLLMClient
+            self._client = factory(
+                base_url=cfg["base_url"],
+                api_key=cfg["api_key"],
+                model=cfg["model"],
+                temperature=cfg["temperature"],
+                thinking="enabled",  # 硬约束：agent 必须 thinking on（与普通回复相反）
+                timeout=cfg["timeout"],
+                max_tokens=cfg["max_tokens"],
+            )
+        return self._client
+
+    def _run_loop(self, user_text: str, *, trigger: str, context: Mapping[str, Any] | None,
+                  history: Sequence[Mapping[str, str]] | None) -> tuple[dict, list[dict]]:
+        messages: list[dict] = [{"role": "system", "content": self._system_prompt(trigger)}]
+        for role, content in _history_turns(history):
+            messages.append({"role": role, "content": content})
+        messages.append({"role": "user", "content": self._build_user_content(user_text, trigger, context)})
+        client = self._ensure_client()
+
+        steps = 0
+        finished = False
+        finish_summary = ""
+        finish_reply = ""
+        last_content = ""
+        action: dict | None = None
+        expression: dict | None = None
+        memory_id: int | None = None
+        index_path: str | None = None
+        changes: list[dict] = []
+        steps_exhausted = False
+        while not finished:
+            if steps >= self._max_steps:
+                steps_exhausted = True
+                break
+            steps += 1
+            response = client.complete(messages, tools=AGENT_TOOLS)
+            tool_calls = response.get("tool_calls") or []
+            content = response.get("content")
+            if isinstance(content, str) and content.strip():
+                last_content = content.strip()
+            if not tool_calls:
+                messages.append({"role": "assistant", "content": content or ""})
+                break  # 没有 tool_calls：用 content 收尾
+            messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
+            for call in tool_calls:
+                fn = call.get("function") or {}
+                name = str(fn.get("name") or "")
+                result_str = self._execute_tool(name, fn.get("arguments") or "")
+                messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": result_str})
+                try:
+                    parsed = json.loads(result_str)
+                except json.JSONDecodeError:
+                    parsed = {}
+                if not isinstance(parsed, dict):
+                    parsed = {}
+                if name == "finish":
+                    finished = True
+                    finish_summary = _clean_str(parsed.get("summary"))
+                    finish_reply = _clean_str(parsed.get("reply_text"))
+                elif parsed.get("ok") is True:
+                    if name == "create_memory":
+                        memory_id = parsed.get("memory_id")
+                        changes.append({"op": name, "target": f"memory:{memory_id}"})
+                        if isinstance(parsed.get("expression"), dict):
+                            expression = parsed["expression"]
+                    elif name == "create_index_node":
+                        index_path = parsed.get("path")
+                        changes.append({"op": name, "target": f"{index_path}"})
+                    elif name == "update_index_node":
+                        node = parsed.get("node") or {}
+                        changes.append({"op": name, "target": f"{node.get('path')}"})
+                    elif name == "update_memory":
+                        memory = parsed.get("memory") or {}
+                        changes.append({"op": name, "target": f"memory:{memory.get('id')}"})
+                        if isinstance(memory.get("expression"), dict):
+                            expression = memory["expression"]
+                    elif name == "delete_memory":
+                        changes.append({"op": name, "target": f"memory:{parsed.get('deleted')}"})
+                    elif name == "build_action":
+                        action = parsed.get("action")
+                    elif name == "build_expression":
+                        expression = parsed.get("expression")
+
+        summary = finish_summary or last_content or ("达到最大步数上限，提前收尾" if steps_exhausted else "")
+        # 0016 bug 修复：reply_text 只能来自 finish 的 reply_text，或收尾那条 content 消息。
+        # 绝不拿 summary —— 那是「我做了什么」的元叙述，念给用户听会变成
+        # “用户只是打招呼，判定不值得建新记忆，直接简短回复即可”这种怪话。
+        reply_text = finish_reply or _clean_text(last_content) or DEFAULT_MISS_REPLY
+        result = {
+            "reply_text": reply_text,
+            "action": action,
+            "expression": expression,
+            "memory_id": memory_id,
+            "index_path": index_path,
+            "summary": summary,
+            "steps": steps,
+            "steps_exhausted": steps_exhausted,
+            "changes": changes,
+        }
+        return result, messages
+
+    # --- tool execution ------------------------------------------------------
+
+    def _execute_tool(self, name: str, arguments_json: str) -> str:
+        """Run one tool; EVERY outcome (including errors) comes back as a JSON
+        string for the model — the loop itself must never crash."""
+        try:
+            args = json.loads(arguments_json) if arguments_json else {}
+        except json.JSONDecodeError:
+            return json.dumps({"error": "invalid JSON arguments"}, ensure_ascii=False, separators=(",", ":"))
+        if not isinstance(args, dict):
+            args = {}
+        handler = self._handlers.get(name)
+        if handler is None:
+            return json.dumps({"error": f"unknown tool: {name}"}, ensure_ascii=False, separators=(",", ":"))
+        try:
+            result = handler(args)
+        except Exception as exc:  # noqa: BLE001 - reported to the model, not raised
+            log.warning("agent tool %s failed: %s: %s", name, type(exc).__name__, exc)
+            result = {"error": f"{type(exc).__name__}: {exc}"}
+        return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+
+    # --- tool implementations -----------------------------------------------
+
+    def _tool_list_index_tree(self, args: dict) -> dict:
+        return {"ok": True, "tree": self._store.tree()}
+
+    def _tool_search_memory(self, args: dict) -> dict:
+        query = _clean_str(args.get("query"))
+        if not query:
+            return {"error": "query must be a non-empty string"}
+        try:
+            limit = int(args.get("limit") or 5)
+        except (TypeError, ValueError):
+            limit = 5
+        return {"ok": True, "memories": self._store.search_memories(query, limit=max(1, limit))}
+
+    def _tool_get_index_node(self, args: dict) -> dict:
+        path = _clean_str(args.get("path"))
+        node = self._store.get_index(path) if path else None
+        if node is None:
+            return {"error": f"index node not found: {path or '（空）'}"}
+        return {"ok": True, "node": node}
+
+    def _tool_create_index_node(self, args: dict) -> dict:
+        path = _clean_str(args.get("path"))
+        label = _clean_str(args.get("label"))
+        description = str(args.get("description") or "")
+        if not path or not label:
+            return {"error": "path and label are required"}
+        node_path = memory_store.normalize_path(path)
+        derived_parent = node_path.rsplit("/", 1)[0] if "/" in node_path else None
+        parent_arg = _clean_str(args.get("parent_path"))
+        if parent_arg and memory_store.normalize_path(parent_arg) != (derived_parent or ""):
+            return {"error": f"parent_path mismatch: path {node_path!r} derives parent {derived_parent!r}"}
+        # MISS 流程常新建整棵子树：缺失的父层自动补建（label=段名，描述留空待整理）。
+        if derived_parent and self._store.get_index(derived_parent) is None:
+            segments = derived_parent.split("/")
+            for i in range(1, len(segments) + 1):
+                ancestor = "/".join(segments[:i])
+                if self._store.get_index(ancestor) is None:
+                    self._store.create_index(ancestor, segments[i - 1], "")
+        created = self._store.create_index(node_path, label, description)
+        return {"ok": True, "path": created}
+
+    def _tool_update_index_node(self, args: dict) -> dict:
+        path = _clean_str(args.get("path"))
+        if not path:
+            return {"error": "path is required"}
+        patch = {key: str(args[key]) for key in ("label", "description") if args.get(key) is not None}
+        if not patch:
+            return {"error": "nothing to update (label/description)"}
+        node = self._store.update_index(path, **patch)
+        return {"ok": True, "node": node}
+
+    def _tool_create_memory(self, args: dict) -> dict:
+        index_path = _clean_str(args.get("index_path"))
+        title = _clean_str(args.get("title"))
+        if not index_path or not title:
+            return {"error": "index_path and title are required"}
+        action = args.get("action")
+        if action is not None and not isinstance(action, dict):
+            return {"error": "action must be an ActionSpec object or null"}
+        expression_arg = args.get("expression")
+        expression: dict[str, Any] | None = None
+        if expression_arg is not None:
+            if isinstance(expression_arg, str):
+                name = expression_arg.strip()
+                if name not in expression_model.BUILTIN_LIBRARY:
+                    return {
+                        "error": f"unknown expression name: {name}",
+                        "known": sorted(expression_model.BUILTIN_LIBRARY),
+                    }
+                expression = expression_model.resolve_expression(name)
+            elif isinstance(expression_arg, dict):
+                errors = expression_model.validate_expression(expression_arg)
+                if errors:
+                    # 不抛：把校验错误回给模型，让它重试。
+                    return {"error": "invalid expression spec", "validation_errors": errors}
+                expression = expression_arg
+            else:
+                return {"error": "expression must be a builtin name string or a spec object"}
+        memory_id = self._store.create_memory(
+            index_path,
+            title,
+            reply_text=str(args.get("reply_text") or ""),
+            keywords=str(args.get("keywords") or ""),
+            action=action,
+            need_agent=bool(args.get("need_agent") or 0),
+            notes=str(args.get("notes") or ""),
+            expression=expression,
+        )
+        return {"ok": True, "memory_id": memory_id, "expression": expression}
+
+    def _tool_update_memory(self, args: dict) -> dict:
+        try:
+            memory_id = int(args.get("memory_id"))
+        except (TypeError, ValueError):
+            return {"error": "memory_id must be an integer"}
+        patch: dict[str, Any] = {}
+        for key in ("title", "keywords", "reply_text", "notes"):
+            if args.get(key) is not None:
+                patch[key] = str(args[key])
+        if "action" in args:
+            action = args["action"]
+            if action is not None and not isinstance(action, dict):
+                return {"error": "action must be an ActionSpec object or null"}
+            patch["action"] = action
+        if "expression" in args:
+            expression_arg = args["expression"]
+            if expression_arg is None:
+                patch["expression"] = None  # null＝清除表情
+            elif isinstance(expression_arg, str):
+                name = expression_arg.strip()
+                if name not in expression_model.BUILTIN_LIBRARY:
+                    return {
+                        "error": f"unknown expression name: {name}",
+                        "known": sorted(expression_model.BUILTIN_LIBRARY),
+                    }
+                patch["expression"] = expression_model.resolve_expression(name)
+            elif isinstance(expression_arg, dict):
+                errors = expression_model.validate_expression(expression_arg)
+                if errors:
+                    return {"error": "invalid expression spec", "validation_errors": errors}
+                patch["expression"] = expression_arg
+            else:
+                return {"error": "expression must be a builtin name string, a spec object or null"}
+        if args.get("need_agent") is not None:
+            patch["need_agent"] = bool(args["need_agent"])
+        if "satisfaction" in args:
+            patch["satisfaction"] = args["satisfaction"]  # store validates the value
+        if not patch:
+            return {"error": "no updatable fields provided"}
+        memory = self._store.update_memory(memory_id, **patch)
+        return {"ok": True, "memory": memory}
+
+    def _tool_delete_memory(self, args: dict) -> dict:
+        try:
+            memory_id = int(args.get("memory_id"))
+        except (TypeError, ValueError):
+            return {"error": "memory_id must be an integer"}
+        self._store.delete_memory(memory_id)
+        return {"ok": True, "deleted": memory_id}
+
+    def _tool_build_action(self, args: dict) -> dict:
+        description = _clean_str(args.get("description"))
+        name_hint = args.get("name_hint")
+        override = args.get("spec")
+        base = self._pick_builtin(description, name_hint)
+        if isinstance(override, dict):
+            spec = copy.deepcopy(override)
+            if not _clean_str(spec.get("name")):
+                hint = name_hint if isinstance(name_hint, str) and name_hint.strip() else base["name"]
+                spec["name"] = hint.strip()
+            if not _clean_str(spec.get("label")) and description:
+                spec["label"] = description
+        else:
+            spec = copy.deepcopy(base)
+            if isinstance(name_hint, str) and name_hint.strip():
+                spec["name"] = name_hint.strip()
+            if description:
+                spec["label"] = description
+        errors = action_model.validate_action(spec)
+        if errors:
+            # 不抛：把校验错误回给模型，让它重试。
+            return {"error": "invalid action spec", "validation_errors": errors}
+        return {"ok": True, "action": spec}
+
+    def _pick_builtin(self, description: str, name_hint: Any) -> dict:
+        builtins = action_model.builtin_actions()
+        hint = name_hint.strip() if isinstance(name_hint, str) else ""
+        if hint and hint in builtins:
+            return builtins[hint]
+        best_name = ""
+        best_score = -1
+        for name, spec in builtins.items():
+            haystack = name + _clean_str(spec.get("label"))
+            score = sum(1 for ch in set(description) if ch in haystack)
+            if score > best_score:
+                best_score = score
+                best_name = name
+        return builtins[best_name or "standby"]
+
+    def _tool_build_expression(self, args: dict) -> dict:
+        description = _clean_str(args.get("description"))
+        name_hint = args.get("name_hint")
+        overrides = args.get("overrides")
+        spec = self._pick_expression(description, name_hint)
+        if isinstance(overrides, dict):
+            for section in ("eyes", "mouth", "animation"):
+                if isinstance(overrides.get(section), dict):
+                    merged = dict(spec.get(section) or {})
+                    merged.update(overrides[section])
+                    spec[section] = merged
+            for key in ("color", "ttl_ms"):
+                if key in overrides:
+                    spec[key] = overrides[key]
+        errors = expression_model.validate_expression(spec)
+        if errors:
+            # 不抛：把校验错误回给模型，让它重试。
+            return {"error": "invalid expression spec", "validation_errors": errors}
+        return {"ok": True, "expression": spec}
+
+    def _pick_expression(self, description: str, name_hint: Any) -> dict:
+        lib = expression_model.builtin_expressions()
+        hint = name_hint.strip() if isinstance(name_hint, str) else ""
+        if hint and hint in lib:
+            return lib[hint]
+        best_name = ""
+        best_score = -1
+        for name, spec in lib.items():
+            haystack = name + _clean_str(spec.get("label"))
+            score = sum(1 for ch in set(description) if ch in haystack)
+            if score > best_score:
+                best_score = score
+                best_name = name
+        return lib[best_name or "neutral"]
+
+    def _tool_finish(self, args: dict) -> dict:
+        return {
+            "ok": True,
+            "reply_text": _clean_str(args.get("reply_text")),
+            "summary": _clean_str(args.get("summary")),
+        }

@@ -1,0 +1,782 @@
+"""SQLite-backed multi-level memory index store (ROBOT-PROCESSING-STAGE §3).
+
+Three concerns in one tiny database, shared by the Laya router (§4), the
+agent (§6) and the UI (§9):
+
+* ``index_node`` — the memory index tree the router walks level by level;
+* ``memory``     — recallable entries attached to tree nodes, each with an
+  optional :mod:`action_model` ActionSpec (``action_json`` is NULL when a
+  memory has no action — memories do NOT need actions) and an optional
+  :mod:`expression_model` expression (``expression`` column, 0012a);
+* ``hit_log`` / ``agent_job`` — routing audit trail and agent run history;
+* ``conversation`` — recent dialogue turns (user/assistant) so the LLM and
+  the agent can carry context (0012a).
+
+Legacy databases: missing ``memory.expression`` columns are added
+automatically on open (``PRAGMA table_info`` + ``ALTER TABLE``), so old
+``memory.db`` files keep working unchanged.
+
+Path convention: arguments are plain ``str`` and are normalized internally
+(leading/trailing slashes and empty segments stripped, so ``/a/b``,
+``a/b/`` and ``a//b`` are the same node); the stored form has no leading or
+trailing slash, and top-level nodes have ``parent_path IS NULL``.
+
+Concurrency: a single ``sqlite3`` connection opened with
+``check_same_thread=False`` guarded by one ``threading.Lock``.  Chosen over
+a connection pool because the voice assistant is low-rate (a few queries per
+utterance) and a single lock gives full serializability with none of the
+pool's lifecycle complexity; WAL keeps readers fast on disk.
+
+Stdlib only (sqlite3/json/datetime/threading/os), mirroring :mod:`protocol`
+and :mod:`action_model`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+from datetime import datetime, timedelta
+from typing import Any
+
+import action_model
+import expression_model
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS index_node (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL UNIQUE,
+  parent_path TEXT,
+  label TEXT NOT NULL,
+  description TEXT NOT NULL,
+  hit_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  index_path TEXT NOT NULL,
+  title TEXT NOT NULL,
+  keywords TEXT NOT NULL DEFAULT '',
+  reply_text TEXT NOT NULL DEFAULT '',
+  action_json TEXT,
+  expression TEXT,
+  need_agent INTEGER NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT '',
+  hit_count INTEGER NOT NULL DEFAULT 0,
+  satisfaction INTEGER,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, input_text TEXT NOT NULL,
+  route_path TEXT, confidence REAL, memory_id INTEGER,
+  outcome TEXT NOT NULL,
+  detail TEXT
+);
+CREATE TABLE IF NOT EXISTS agent_job (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  status TEXT NOT NULL,
+  summary TEXT, transcript TEXT
+);
+CREATE TABLE IF NOT EXISTS conversation (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  role TEXT NOT NULL,
+  text TEXT NOT NULL,
+  memory_id INTEGER,
+  outcome TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_memory_index_path ON memory(index_path);
+CREATE INDEX IF NOT EXISTS idx_index_node_parent ON index_node(parent_path);
+"""
+
+INDEX_PATCH_FIELDS = frozenset({"label", "description"})
+MEMORY_PATCH_FIELDS = frozenset(
+    {"title", "keywords", "reply_text", "action", "expression", "need_agent", "notes", "satisfaction"}
+)
+AGENT_JOB_FINISHED = frozenset({"done", "failed"})
+CONVERSATION_ROLES = frozenset({"user", "assistant"})
+
+
+def _now() -> str:
+    """ISO8601 local-time string used for every timestamp column."""
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def normalize_path(path: str) -> str:
+    """Normalize an index path; ``""`` means the (virtual) root."""
+    if not isinstance(path, str):
+        raise ValueError(f"path must be a str, got {type(path).__name__}")
+    segments = [seg for seg in path.strip().split("/") if seg]
+    return "/".join(segments)
+
+
+def _parent_of(path: str) -> str | None:
+    parent = path.rsplit("/", 1)[0] if "/" in path else ""
+    return parent or None
+
+
+def _dump_action(action: dict[str, Any]) -> str:
+    return json.dumps(action, separators=(",", ":"), ensure_ascii=False)
+
+
+def _load_action(raw: str | None) -> dict[str, Any] | None:
+    if raw is None or raw == "":
+        return None
+    return json.loads(raw)
+
+
+def _dump_expression(expression: dict[str, Any]) -> str:
+    return _dump_action(expression)
+
+
+def _load_expression(raw: str | None) -> dict[str, Any] | None:
+    return _load_action(raw)
+
+
+class MemoryStore:
+    """SQLite store for the memory index tree, memories, logs and agent jobs."""
+
+    def __init__(self, db_path: str = "memory.db") -> None:
+        parent = os.path.dirname(db_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        self.db_path = db_path
+        self._lock = threading.Lock()
+        self._closed = False
+        # check_same_thread=False: one shared connection + self._lock (see
+        # class docstring for why this beats a connection pool here).
+        self._conn = sqlite3.connect(db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.executescript(_SCHEMA)
+            self._migrate_memory_expression()
+            self._conn.commit()
+
+    def _migrate_memory_expression(self) -> None:
+        """老库兼容：memory 表缺 expression 列时自动补列，老 db.sqlite 打开不报错。"""
+        columns = {row["name"] for row in self._conn.execute("PRAGMA table_info(memory)").fetchall()}
+        if "expression" not in columns:
+            self._conn.execute("ALTER TABLE memory ADD COLUMN expression TEXT")
+
+    # --- lifecycle -------------------------------------------------------
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def close(self) -> None:
+        with self._lock:
+            if not self._closed:
+                self._conn.close()
+                self._closed = True
+
+    def __enter__(self) -> "MemoryStore":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        self.close()
+        return False
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise ValueError("MemoryStore is closed")
+
+    # --- index tree ------------------------------------------------------
+
+    def create_index(self, path: str, label: str, description: str, parent_path: str | None = None) -> str:
+        """Create one index node; its parent must already exist (use
+        :meth:`ensure_path` to create several levels at once)."""
+        self._check_open()
+        node_path = normalize_path(path)
+        if not node_path:
+            raise ValueError("index path must be a non-empty string")
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError("label must be a non-empty string")
+        if not isinstance(description, str):
+            raise ValueError("description must be a string")
+        derived_parent = _parent_of(node_path)
+        if parent_path is not None and normalize_path(parent_path) != (derived_parent or ""):
+            raise ValueError(
+                f"parent_path {parent_path!r} does not match derived parent {derived_parent!r}"
+            )
+        with self._lock:
+            if self._conn.execute(
+                "SELECT 1 FROM index_node WHERE path = ?", (node_path,)
+            ).fetchone():
+                raise ValueError(f"index node already exists: {node_path!r}")
+            if derived_parent and not self._conn.execute(
+                "SELECT 1 FROM index_node WHERE path = ?", (derived_parent,)
+            ).fetchone():
+                raise ValueError(f"parent index node does not exist: {derived_parent!r}")
+            now = _now()
+            self._conn.execute(
+                "INSERT INTO index_node (path, parent_path, label, description, hit_count,"
+                " created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+                (node_path, derived_parent, label, description, now, now),
+            )
+            self._conn.commit()
+        return node_path
+
+    def ensure_path(self, paths: str | list[str] | tuple[str, ...], description: str | None = None) -> str:
+        """Create every missing level along ``paths`` ("a/b/c" or segments)
+        and return the leaf path.  Existing nodes are left untouched; the
+        leaf gets ``description`` when it is created."""
+        self._check_open()
+        if isinstance(paths, str):
+            segments = [seg for seg in paths.split("/") if seg]
+        elif isinstance(paths, (list, tuple)):
+            segments = []
+            for part in paths:
+                segments.extend(seg for seg in str(part).split("/") if seg)
+        else:
+            raise ValueError(f"paths must be str or a list of str, got {type(paths).__name__}")
+        if not segments:
+            raise ValueError("paths must contain at least one non-empty segment")
+        current = ""
+        with self._lock:
+            for i, seg in enumerate(segments):
+                parent = current or None
+                current = seg if not current else f"{current}/{seg}"
+                exists = self._conn.execute(
+                    "SELECT 1 FROM index_node WHERE path = ?", (current,)
+                ).fetchone()
+                if not exists:
+                    now = _now()
+                    self._conn.execute(
+                        "INSERT INTO index_node (path, parent_path, label, description,"
+                        " hit_count, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)",
+                        (
+                            current,
+                            parent,
+                            seg,
+                            description if description is not None and i == len(segments) - 1 else "",
+                            now,
+                            now,
+                        ),
+                    )
+            self._conn.commit()
+        return current
+
+    def get_index(self, path: str) -> dict[str, Any] | None:
+        self._check_open()
+        node_path = normalize_path(path)
+        if not node_path:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM index_node WHERE path = ?", (node_path,)
+            ).fetchone()
+        return _row_to_dict(row)
+
+    def list_children(self, parent_path: str | None = None) -> list[dict[str, Any]]:
+        """Children of ``parent_path``; ``None`` lists top-level (root) nodes."""
+        self._check_open()
+        with self._lock:
+            if parent_path is None:
+                rows = self._conn.execute(
+                    "SELECT * FROM index_node WHERE parent_path IS NULL ORDER BY path"
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM index_node WHERE parent_path = ? ORDER BY path",
+                    (normalize_path(parent_path),),
+                ).fetchall()
+        return [_row_to_dict(row) for row in rows]
+
+    def update_index(self, path: str, **patch: Any) -> dict[str, Any]:
+        """Update an index node; only ``label`` / ``description`` allowed."""
+        self._check_open()
+        if not patch:
+            raise ValueError("patch is empty")
+        unknown = set(patch) - INDEX_PATCH_FIELDS
+        if unknown:
+            raise ValueError(f"fields not allowed on index_node: {sorted(unknown)}")
+        if "label" in patch and (not isinstance(patch["label"], str) or not patch["label"].strip()):
+            raise ValueError("label must be a non-empty string")
+        if "description" in patch and not isinstance(patch["description"], str):
+            raise ValueError("description must be a string")
+        node_path = normalize_path(path)
+        if not node_path:
+            raise ValueError("index path must be a non-empty string")
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE index_node SET label = COALESCE(?, label),"
+                " description = COALESCE(?, description), updated_at = ? WHERE path = ?",
+                (
+                    patch.get("label"),
+                    patch.get("description"),
+                    _now(),
+                    node_path,
+                ),
+            )
+            if cur.rowcount == 0:
+                raise ValueError(f"index node does not exist: {node_path!r}")
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM index_node WHERE path = ?", (node_path,)
+            ).fetchone()
+        return _row_to_dict(row)
+
+    def delete_index(self, path: str, cascade: bool = True) -> int:
+        """Delete a node (and with ``cascade=True`` its whole subtree plus
+        every memory attached to deleted nodes).  Returns deleted node count."""
+        self._check_open()
+        node_path = normalize_path(path)
+        if not node_path:
+            raise ValueError("index path must be a non-empty string")
+        with self._lock:
+            node = self._conn.execute(
+                "SELECT path FROM index_node WHERE path = ?", (node_path,)
+            ).fetchone()
+            if not node:
+                raise ValueError(f"index node does not exist: {node_path!r}")
+            subtree = [
+                row["path"]
+                for row in self._conn.execute(
+                    "SELECT path FROM index_node WHERE path = ? OR path LIKE ? ESCAPE '\\'",
+                    (node_path, _like_prefix(node_path)),
+                ).fetchall()
+            ]
+            if not cascade and len(subtree) > 1:
+                raise ValueError(
+                    f"index node {node_path!r} has children; pass cascade=True to delete them"
+                )
+            self._conn.executemany(
+                "DELETE FROM memory WHERE index_path = ?", [(p,) for p in subtree]
+            )
+            self._conn.executemany(
+                "DELETE FROM index_node WHERE path = ?", [(p,) for p in subtree]
+            )
+            self._conn.commit()
+        return len(subtree)
+
+    def tree(self) -> dict[str, Any]:
+        """Nested dict ``{"path","label","description","children":[...],
+        "memory_count":n}``.  ``memory_count`` is the number of memories
+        attached DIRECTLY to a node; the virtual root (``path: ""``) carries
+        the total number of memories."""
+        self._check_open()
+        with self._lock:
+            nodes = [
+                _row_to_dict(row)
+                for row in self._conn.execute("SELECT * FROM index_node ORDER BY path").fetchall()
+            ]
+            counts = {
+                row["index_path"]: row["n"]
+                for row in self._conn.execute(
+                    "SELECT index_path, COUNT(*) AS n FROM memory GROUP BY index_path"
+                ).fetchall()
+            }
+            total = self._conn.execute("SELECT COUNT(*) AS n FROM memory").fetchone()["n"]
+        by_path: dict[str, dict[str, Any]] = {}
+        for node in nodes:
+            by_path[node["path"]] = {
+                "path": node["path"],
+                "label": node["label"],
+                "description": node["description"],
+                "children": [],
+                "memory_count": counts.get(node["path"], 0),
+            }
+        roots: list[dict[str, Any]] = []
+        for node in nodes:
+            built = by_path[node["path"]]
+            parent = by_path.get(node["parent_path"]) if node["parent_path"] else None
+            if parent is not None:
+                parent["children"].append(built)
+            else:  # top-level or orphaned parent
+                roots.append(built)
+        return {
+            "path": "",
+            "label": "",
+            "description": "",
+            "children": roots,
+            "memory_count": total,
+        }
+
+    def touch_index(self, path: str) -> int:
+        """Increment the node's hit_count and return the new value."""
+        self._check_open()
+        node_path = normalize_path(path)
+        if not node_path:
+            raise ValueError("index path must be a non-empty string")
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE index_node SET hit_count = hit_count + 1, updated_at = ? WHERE path = ?",
+                (_now(), node_path),
+            )
+            if cur.rowcount == 0:
+                raise ValueError(f"index node does not exist: {node_path!r}")
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT hit_count FROM index_node WHERE path = ?", (node_path,)
+            ).fetchone()
+        return int(row["hit_count"])
+
+    def all_paths(self) -> list[str]:
+        self._check_open()
+        with self._lock:
+            rows = self._conn.execute("SELECT path FROM index_node ORDER BY path").fetchall()
+        return [row["path"] for row in rows]
+
+    # --- memories --------------------------------------------------------
+
+    def create_memory(
+        self,
+        index_path: str,
+        title: str,
+        keywords: str = "",
+        reply_text: str = "",
+        action: dict[str, Any] | None = None,
+        need_agent: int | bool = 0,
+        notes: str = "",
+        expression: dict[str, Any] | None = None,
+    ) -> int:
+        """Attach a memory to an existing index node; returns its id.
+
+        ``action`` may be ``None`` (memories do not need actions); a non-None
+        action must pass :func:`action_model.validate_action` or ``ValueError``
+        is raised with the validation errors in the message.  ``expression``
+        works the same way against :mod:`expression_model` (NULL = no face)."""
+        self._check_open()
+        node_path = normalize_path(index_path)
+        if not node_path:
+            raise ValueError("index_path must be a non-empty string")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("title must be a non-empty string")
+        action_json: str | None = None
+        if action is not None:
+            errors = action_model.validate_action(action)
+            if errors:
+                raise ValueError("invalid action spec: " + "; ".join(errors))
+            action_json = _dump_action(action)
+        expression_json: str | None = None
+        if expression is not None:
+            errors = expression_model.validate_expression(expression)
+            if errors:
+                raise ValueError("invalid expression spec: " + "; ".join(errors))
+            expression_json = _dump_expression(expression)
+        with self._lock:
+            if not self._conn.execute(
+                "SELECT 1 FROM index_node WHERE path = ?", (node_path,)
+            ).fetchone():
+                raise ValueError(f"index_path does not exist: {node_path!r}")
+            now = _now()
+            cur = self._conn.execute(
+                "INSERT INTO memory (index_path, title, keywords, reply_text, action_json,"
+                " expression, need_agent, notes, hit_count, satisfaction, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)",
+                (
+                    node_path,
+                    title,
+                    keywords if isinstance(keywords, str) else "",
+                    reply_text if isinstance(reply_text, str) else "",
+                    action_json,
+                    expression_json,
+                    int(bool(need_agent)),
+                    notes if isinstance(notes, str) else "",
+                    now,
+                    now,
+                ),
+            )
+            self._conn.commit()
+        return int(cur.lastrowid)
+
+    def get_memory(self, mid: int) -> dict[str, Any] | None:
+        """Fetch one memory; ``action_json`` is deserialized to ``action``."""
+        self._check_open()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM memory WHERE id = ?", (mid,)).fetchone()
+        return _memory_row(row)
+
+    def find_memories(self, index_path: str, include_descendants: bool = False) -> list[dict[str, Any]]:
+        self._check_open()
+        node_path = normalize_path(index_path)
+        if not node_path:
+            raise ValueError("index_path must be a non-empty string")
+        with self._lock:
+            if include_descendants:
+                rows = self._conn.execute(
+                    "SELECT * FROM memory WHERE index_path = ? OR index_path LIKE ? ESCAPE '\\'"
+                    " ORDER BY id",
+                    (node_path, _like_prefix(node_path)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM memory WHERE index_path = ? ORDER BY id", (node_path,)
+                ).fetchall()
+        return [_memory_row(row) for row in rows]
+
+    def search_memories(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        """Substring (LIKE) search over title/keywords/notes/reply_text,
+        best-used (hit_count DESC) first."""
+        self._check_open()
+        if not isinstance(query, str) or not query:
+            raise ValueError("query must be a non-empty string")
+        pattern = "%" + _like_escape(query) + "%"
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM memory WHERE title LIKE ? ESCAPE '\\'"
+                " OR keywords LIKE ? ESCAPE '\\'"
+                " OR notes LIKE ? ESCAPE '\\'"
+                " OR reply_text LIKE ? ESCAPE '\\'"
+                " ORDER BY hit_count DESC, id DESC LIMIT ?",
+                (pattern, pattern, pattern, pattern, int(limit)),
+            ).fetchall()
+        return [_memory_row(row) for row in rows]
+
+    def update_memory(self, mid: int, **patch: Any) -> dict[str, Any]:
+        """Update allowed fields (title/keywords/reply_text/action/expression/
+        need_agent/notes/satisfaction).  ``action=None``/``expression=None``
+        clear the respective column."""
+        self._check_open()
+        if not patch:
+            raise ValueError("patch is empty")
+        unknown = set(patch) - MEMORY_PATCH_FIELDS
+        if unknown:
+            raise ValueError(f"fields not allowed on memory: {sorted(unknown)}")
+        if "title" in patch and (not isinstance(patch["title"], str) or not patch["title"].strip()):
+            raise ValueError("title must be a non-empty string")
+        for field in ("keywords", "reply_text", "notes"):
+            if field in patch and not isinstance(patch[field], str):
+                raise ValueError(f"{field} must be a string (columns are NOT NULL)")
+        if "need_agent" in patch:
+            patch["need_agent"] = int(bool(patch["need_agent"]))
+        if "satisfaction" in patch:
+            patch["satisfaction"] = _satisfaction_value(patch["satisfaction"])
+        action_json: str | None
+        if "action" in patch:
+            action = patch["action"]
+            if action is None:
+                action_json = None
+            else:
+                errors = action_model.validate_action(action)
+                if errors:
+                    raise ValueError("invalid action spec: " + "; ".join(errors))
+                action_json = _dump_action(action)
+            patch["action_json"] = action_json
+            del patch["action"]
+        if "expression" in patch:
+            expression = patch["expression"]
+            if expression is None:
+                # None 表示清空表情。注意：列名是 expression（不像 action 那列叫 action_json），
+                # 所以这里必须写回 patch["expression"]，否则 SQL 会拼出不存在的列。
+                patch["expression"] = None
+            else:
+                errors = expression_model.validate_expression(expression)
+                if errors:
+                    raise ValueError("invalid expression spec: " + "; ".join(errors))
+                patch["expression"] = _dump_expression(expression)
+        with self._lock:
+            if not self._conn.execute("SELECT 1 FROM memory WHERE id = ?", (mid,)).fetchone():
+                raise ValueError(f"memory does not exist: id={mid}")
+            assignments = ", ".join(f"{field} = ?" for field in patch)
+            self._conn.execute(
+                f"UPDATE memory SET {assignments}, updated_at = ? WHERE id = ?",
+                (*patch.values(), _now(), mid),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM memory WHERE id = ?", (mid,)).fetchone()
+        return _memory_row(row)
+
+    def delete_memory(self, mid: int) -> None:
+        self._check_open()
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM memory WHERE id = ?", (mid,))
+            self._conn.commit()
+        if cur.rowcount == 0:
+            raise ValueError(f"memory does not exist: id={mid}")
+
+    def touch_memory(self, mid: int) -> int:
+        """Increment hit_count and return the new value."""
+        self._check_open()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE memory SET hit_count = hit_count + 1, updated_at = ? WHERE id = ?",
+                (_now(), mid),
+            )
+            if cur.rowcount == 0:
+                raise ValueError(f"memory does not exist: id={mid}")
+            self._conn.commit()
+            row = self._conn.execute("SELECT hit_count FROM memory WHERE id = ?", (mid,)).fetchone()
+        return int(row["hit_count"])
+
+    def set_satisfaction(self, mid: int, ok: bool) -> None:
+        """Record user satisfaction: 1 = satisfied, 0 = not."""
+        self._check_open()
+        if not isinstance(ok, bool):
+            raise ValueError("ok must be a bool")
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE memory SET satisfaction = ?, updated_at = ? WHERE id = ?",
+                (1 if ok else 0, _now(), mid),
+            )
+            self._conn.commit()
+        if cur.rowcount == 0:
+            raise ValueError(f"memory does not exist: id={mid}")
+
+    # --- hit log & agent jobs ---------------------------------------------
+
+    def log_hit(
+        self,
+        input_text: str,
+        route_path: str | None = None,
+        confidence: float | None = None,
+        memory_id: int | None = None,
+        outcome: str = "hit",
+        detail: str | None = None,
+    ) -> int:
+        """Append one routing audit row; returns its id."""
+        self._check_open()
+        if not isinstance(input_text, str) or not input_text:
+            raise ValueError("input_text must be a non-empty string")
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO hit_log (ts, input_text, route_path, confidence, memory_id,"
+                " outcome, detail) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    _now(),
+                    input_text,
+                    normalize_path(route_path) if route_path else None,
+                    confidence,
+                    memory_id,
+                    outcome,
+                    detail,
+                ),
+            )
+            self._conn.commit()
+        return int(cur.lastrowid)
+
+    def recent_hits(self, limit: int = 50) -> list[dict[str, Any]]:
+        self._check_open()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM hit_log ORDER BY id DESC LIMIT ?", (int(limit),)
+            ).fetchall()
+        return [_row_to_dict(row) for row in rows]
+
+    def start_agent_job(self, trigger: str) -> int:
+        """Open an agent job (status ``running``); returns its id."""
+        self._check_open()
+        if not isinstance(trigger, str) or not trigger:
+            raise ValueError("trigger must be a non-empty string")
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO agent_job (ts, trigger, status, summary, transcript)"
+                " VALUES (?, ?, 'running', NULL, NULL)",
+                (_now(), trigger),
+            )
+            self._conn.commit()
+        return int(cur.lastrowid)
+
+    def finish_agent_job(self, job_id: int, status: str, summary: str = "", transcript: str = "") -> None:
+        self._check_open()
+        if status not in AGENT_JOB_FINISHED:
+            raise ValueError(f"status must be one of {sorted(AGENT_JOB_FINISHED)}, got {status!r}")
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE agent_job SET status = ?, summary = ?, transcript = ? WHERE id = ?",
+                (status, summary, transcript, job_id),
+            )
+            self._conn.commit()
+        if cur.rowcount == 0:
+            raise ValueError(f"agent job does not exist: id={job_id}")
+
+    def recent_agent_jobs(self, limit: int = 20) -> list[dict[str, Any]]:
+        self._check_open()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM agent_job ORDER BY id DESC LIMIT ?", (int(limit),)
+            ).fetchall()
+        return [_row_to_dict(row) for row in rows]
+
+    # --- conversation (近期对话上下文，给 LLM/agent 带上下文用) -------------
+
+    def append_turn(self, role: str, text: str, memory_id: int | None = None,
+                    outcome: str | None = None) -> int:
+        """Append one conversation turn; returns its id."""
+        self._check_open()
+        if role not in CONVERSATION_ROLES:
+            raise ValueError(f"role must be one of {sorted(CONVERSATION_ROLES)}, got {role!r}")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("text must be a non-empty string")
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO conversation (ts, role, text, memory_id, outcome) VALUES (?, ?, ?, ?, ?)",
+                (_now(), role, text, memory_id, outcome),
+            )
+            self._conn.commit()
+        return int(cur.lastrowid)
+
+    def recent_turns(self, limit: int = 10, within_sec: int | None = None) -> list[dict[str, Any]]:
+        """Most recent ``limit`` turns in CHRONOLOGICAL order; ``within_sec``
+        restricts to turns whose ts is within the last N seconds."""
+        self._check_open()
+        limit = max(0, int(limit))
+        sql = "SELECT * FROM conversation"
+        params: list[Any] = []
+        if within_sec is not None:
+            cutoff = (datetime.now() - timedelta(seconds=max(0, int(within_sec)))).isoformat(timespec="seconds")
+            sql += " WHERE ts >= ?"
+            params.append(cutoff)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [_row_to_dict(row) for row in reversed(rows)]
+
+    def conversation_count(self) -> int:
+        self._check_open()
+        with self._lock:
+            row = self._conn.execute("SELECT COUNT(*) AS n FROM conversation").fetchone()
+        return int(row["n"])
+
+    def stats(self) -> dict[str, int]:
+        self._check_open()
+        with self._lock:
+            counts = {
+                name: self._conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
+                for name, table in (
+                    ("index_nodes", "index_node"),
+                    ("memories", "memory"),
+                    ("hits", "hit_log"),
+                    ("agent_jobs", "agent_job"),
+                    ("conversations", "conversation"),
+                )
+            }
+        return counts
+
+
+def _like_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _like_prefix(path: str) -> str:
+    """LIKE pattern matching every descendant of ``path`` ("a" -> "a/%")."""
+    return _like_escape(path) + "/%"
+
+
+def _row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    return None if row is None else {key: row[key] for key in row.keys()}
+
+
+def _memory_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
+    """memory row dict with ``action_json``/``expression`` replaced by their
+    deserialized forms (``action`` / ``expression``; NULL stays None)."""
+    data = _row_to_dict(row)
+    if data is not None:
+        data["action"] = _load_action(data.pop("action_json"))
+        data["expression"] = _load_expression(data.pop("expression", None))
+    return data
+
+
+def _satisfaction_value(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return 1 if value else 0
+    if value in (0, 1):
+        return int(value)
+    raise ValueError("satisfaction must be a bool, 0/1 or None")
