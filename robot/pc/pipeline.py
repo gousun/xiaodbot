@@ -80,11 +80,13 @@ def _normalize_config(raw: Mapping[str, Any] | None) -> dict:
     laya.setdefault("unavailable_policy", "agent")
     agent = dict(raw.get("agent") or {})
     agent.setdefault("idle_interval_sec", DEFAULT_IDLE_INTERVAL_SEC)
+    memory = dict(raw.get("memory") or {})
+    memory.setdefault("exact_match_enabled", True)  # 0037：确定性记忆匹配默认开
     return {
         "laya": laya,
         "agent": agent,
         "tts": dict(raw.get("tts") or {}),
-        "memory": dict(raw.get("memory") or {}),
+        "memory": memory,
         "llm": dict(raw.get("llm") or {}),
     }
 
@@ -176,13 +178,42 @@ class ProcessingPipeline:
         route_reason = ""
         outcome: str
 
-        route = None
-        try:
-            route = self._ensure_laya().route_text(text, self._store, config=self._config["laya"])
-        except LayaError as exc:
-            log.warning("laya unavailable, degrading: %s", exc)
+        # 0037：确定性记忆匹配优先——同一句话/近义说法直接复用记忆，不进概率路由、
+        # 不调 Laya、不调 agent。force_agent、开关关闭、命中 need_agent 记忆时跳过。
+        exact_match: dict[str, Any] | None = None
+        if not force_agent and self._config["memory"].get("exact_match_enabled", True):
+            exact_match = self._store.match_memory_exact(text)
+        exact_hit = (
+            exact_match is not None
+            and not (exact_match["memory"] or {}).get("need_agent")
+        )
 
-        if route is None:
+        route = None
+        if not exact_hit:
+            try:
+                route = self._ensure_laya().route_text(text, self._store, config=self._config["laya"])
+            except LayaError as exc:
+                log.warning("laya unavailable, degrading: %s", exc)
+
+        if exact_hit:
+            memory = exact_match["memory"]
+            memory_id = memory.get("id")
+            route_path = memory.get("index_path")
+            hit = True
+            outcome = "hit"
+            used_agent = False
+            route_reason = "确定性匹配：{}={}".format(exact_match["source"], exact_match["matched"])
+            history_arg = history if history is not None else self._recent_history(user_turn_id)
+            reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
+                text, memory=memory, history=history_arg
+            )
+            action = memory.get("action")
+            expression = memory.get("expression")
+            try:
+                self._store.touch_memory(memory_id)  # 0037：命中累加 hit_count
+            except Exception:  # noqa: BLE001 - 自增失败不影响回复
+                log.exception("failed to touch memory %s", memory_id)
+        elif route is None:
             # 路由不可用（LayaError 或未注入客户端）：按策略降级，绝不抛。
             outcome = "laya_unavailable"
             route_reason = "laya_unavailable"

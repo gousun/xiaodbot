@@ -63,7 +63,8 @@
     "unavailable_policy": "agent"
   },
   "memory": {
-    "db_path": "memory.db"
+    "db_path": "memory.db",
+    "exact_match_enabled": true
   },
   "ui": {
     "host": "127.0.0.1",

@@ -756,5 +756,93 @@ class TestPreRouteDivert(PipelineTestCase):
         self.assertEqual(result.route_reason, "laya_unavailable")
 
 
+# ---- 0037：确定性记忆匹配优先（路由之前） ----
+
+class TestExactMatchFirst(PipelineTestCase):
+    def seed_forward_memory(self, *, action=None, expression=None) -> int:
+        self.store.ensure_path("motion", description="移动指令")
+        self.store.ensure_path("motion/forward", description="用户说 向前走 / 往前走 时选这个")
+        return self.store.create_memory(
+            "motion/forward", "向前走", reply_text="好，我往前走",
+            keywords="向前走,往前走", action=action, expression=expression,
+        )
+
+    def test_exact_match_hit_skips_laya_and_agent(self):
+        mid = self.seed_forward_memory()
+        laya = FakeLaya(route_result=hit_route())
+        agent = FakeAgent()
+        result = self.pipeline(laya=laya, agent=agent).process("向前走")
+        self.assertTrue(result.hit)
+        self.assertFalse(result.used_agent)
+        self.assertEqual(laya.calls, [])          # Laya 未被调用
+        self.assertEqual(agent.miss_calls, [])    # agent 未被调用
+        self.assertIn("确定性匹配", result.route_reason)
+        self.assertEqual(result.memory_id, mid)
+        self.assertEqual(result.package["memory_id"], mid)
+
+    def test_exact_match_synonym_input_also_hits(self):
+        self.seed_forward_memory()
+        laya = FakeLaya(route_result=hit_route())
+        result = self.pipeline(laya=laya).process("往前走")  # keyword 命中
+        self.assertTrue(result.hit)
+        self.assertEqual(laya.calls, [])
+        self.assertIn("确定性匹配", result.route_reason)
+
+    def test_unrelated_input_still_goes_to_laya(self):
+        self.seed_forward_memory()
+        laya = FakeLaya(route_result=miss_route())
+        agent = FakeAgent()
+        result = self.pipeline(laya=laya, agent=agent).process("讲个笑话")
+        self.assertEqual(len(laya.calls), 1)      # 未命中 → 照常调 Laya
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertFalse(result.hit)
+
+    def test_exact_match_uses_memory_action_and_expression(self):
+        spec = wave_spec()
+        mid = self.seed_forward_memory(action=spec, expression=happy_spec())
+        result = self.pipeline(laya=FakeLaya(route_result=hit_route())).process("向前走")
+        self.assertEqual(result.action, spec)             # 用记忆里的动作
+        self.assertEqual(result.expression, happy_spec())  # 与表情
+        self.assertEqual(result.package["action"], spec)
+
+    def test_exact_match_touches_hit_count_and_writes_log(self):
+        mid = self.seed_forward_memory()
+        self.pipeline(laya=FakeLaya(route_result=hit_route())).process("向前走")
+        self.assertEqual(self.store.get_memory(mid)["hit_count"], 1)  # hit_count 自增
+        row = self.store.recent_hits()[0]
+        self.assertEqual(row["outcome"], "hit")
+        self.assertIn("确定性匹配", row["detail"])
+
+    def test_exact_match_disabled_goes_to_laya(self):
+        mid = self.seed_forward_memory()
+        laya = FakeLaya(route_result=miss_route())
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=laya, agent=agent, config={"memory": {"exact_match_enabled": False}}
+        ).process("向前走")
+        self.assertEqual(len(laya.calls), 1)      # 开关关闭 → 走 Laya
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertFalse(result.hit)
+
+    def test_force_agent_skips_exact_match(self):
+        self.seed_forward_memory()
+        laya = FakeLaya(route_result=miss_route())
+        agent = FakeAgent()
+        result = self.pipeline(laya=laya, agent=agent).process("向前走", force_agent=True)
+        self.assertEqual(len(laya.calls), 1)      # 强制语义优先
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertTrue(result.used_agent)
+
+    def test_exact_match_needs_agent_memory_not_shortcut(self):
+        # need_agent 的记忆不走确定性捷径（与 HIT 路径的 agent 语义一致）
+        self.seed_forward_memory()
+        mid = self.store.create_memory("motion/forward", "特殊问好", keywords="特殊问好", need_agent=1)
+        laya = FakeLaya(route_result=hit_route(memory=make_memory(mid=mid, need_agent=1)))
+        agent = FakeAgent()
+        result = self.pipeline(laya=laya, agent=agent).process("特殊问好")
+        self.assertEqual(len(laya.calls), 1)      # 未被确定性匹配抢走
+        self.assertTrue(result.used_agent)
+
+
 if __name__ == "__main__":
     unittest.main()

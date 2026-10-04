@@ -695,5 +695,93 @@ class TestMergeMemories(StoreTestCase):
             self.store.merge_memories(self.keep_id, "not-a-list")
 
 
+# ---- 0037：确定性记忆匹配（概率路由之前的纯读查询） ----
+
+class TestMatchMemoryExact(StoreTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.store.ensure_path("motion", description="移动指令")
+        self.store.ensure_path("motion/forward", description="向前走")
+        self.forward_id = self.store.create_memory(
+            "motion/forward", "向前走", reply_text="好，我往前走", keywords="向前走,往前走,前进"
+        )
+
+    def test_input_equals_title_hits(self):
+        # 意图：输入与 title 完全相等 → 以 title 命中。setUp 的 forward 记忆
+        # keywords 里也有「向前走」（同分时 keyword 先占位），故用无 keywords 的
+        # 独立记忆验证：title 长度 4 > forward 的 keyword 3 → title 胜出。
+        self.store.ensure_path("greeting", description="打招呼")
+        greeting_id = self.store.create_memory("greeting", "向前走呀", reply_text="好呀")
+        result = self.store.match_memory_exact("向前走呀")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["memory"]["id"], greeting_id)
+        self.assertEqual(result["source"], "title")
+        self.assertEqual(result["matched"], "向前走呀")
+
+    def test_input_contains_keyword_hits(self):
+        result = self.store.match_memory_exact("再往前走一次")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["source"], "keyword")
+        self.assertIn(result["matched"], ("向前走", "往前走"))
+
+    def test_longest_keyword_wins(self):
+        self.store.create_memory("motion/forward", "往前走啊", keywords="走啊,往前走啊")
+        result = self.store.match_memory_exact("我想往前走啊")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["matched"], "往前走啊")  # 4 字 > 2 字
+
+    def test_normalization_case_punct_and_spaces(self):
+        self.store.ensure_path("greeting", description="打招呼")
+        self.store.create_memory("greeting", "Hello World", reply_text="hello!")
+        result = self.store.match_memory_exact("hello,  WORLD!")
+        self.assertIsNotNone(result)  # 标点/大小写/多空格归一化后相等
+        self.assertEqual(result["source"], "title")
+
+    def test_no_match_returns_none(self):
+        self.assertIsNone(self.store.match_memory_exact("完全无关的一句话"))
+
+    def test_empty_keywords_and_title_mismatch_returns_none(self):
+        # 意图：keywords 为空、title 与输入不匹配的记忆不得命中。
+        # setUp 的 forward 记忆（title=向前走）对「你好呀」本来就不匹配；
+        # 再造一条 keywords 为空的闲聊记忆（title 问好也不含输入）——两者都必须 None。
+        self.store.ensure_path("chat", description="闲聊")
+        self.store.create_memory("chat", "问好", reply_text="你好呀")  # keywords 为空
+        self.assertIsNone(self.store.match_memory_exact("你好呀"))
+
+    def test_single_char_keyword_ignored_by_default(self):
+        # 单独建一条只有 1 字 keyword 的记忆；输入「走起」不碰 forward 那条
+        self.store.create_memory("motion/forward", "走", keywords="走")
+        self.assertIsNone(self.store.match_memory_exact("走起"))  # 「走」1 字 < min_len=2
+
+    def test_title_containing_input_hits(self):
+        self.store.create_memory("motion/forward", "用户让机器人向前走", reply_text="好")
+        result = self.store.match_memory_exact("向前走")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["source"], "title")
+
+    def test_tie_broken_stably_by_id(self):
+        # 两条记忆同分（title 相同长度、都命中）→ 按 id 升序取第一条
+        self.store.create_memory("motion/forward", "向前走", keywords="向前走")
+        result = self.store.match_memory_exact("向前走")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["memory"]["id"], self.forward_id)  # id 更小者胜
+
+    def test_min_len_configurable(self):
+        self.store.create_memory("motion/forward", "走", keywords="走")
+        self.assertIsNone(self.store.match_memory_exact("走起", min_len=2))
+        result = self.store.match_memory_exact("走起", min_len=1)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["matched"], "走")
+
+    def test_garbage_input_and_closed_store_return_none(self):
+        self.assertIsNone(self.store.match_memory_exact(None))
+        self.assertIsNone(self.store.match_memory_exact(123))
+        self.store.close()
+        try:
+            self.assertIsNone(self.store.match_memory_exact("向前走"))  # 关闭后不抛
+        finally:
+            pass  # close() 幂等，tearDown 再次调用是安全的
+
+
 if __name__ == "__main__":
     unittest.main()

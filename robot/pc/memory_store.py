@@ -139,6 +139,19 @@ def similarity(a: Any, b: Any) -> float:
     return difflib.SequenceMatcher(None, left, right).ratio()
 
 
+# 0037：确定性记忆匹配的归一化——去全部空白（含内部）、去标点、转小写。
+_EXACT_PUNCT_TABLE = str.maketrans(
+    "", "",
+    string.punctuation + "，。！？；：、“”‘’（）《》【】—…·～",
+)
+
+
+def _normalize_exact(text: Any) -> str:
+    if not isinstance(text, str):
+        return ""
+    return "".join(_PUNCT_RE.sub(" ", text).split()).lower()
+
+
 def _parent_of(path: str) -> str | None:
     parent = path.rsplit("/", 1)[0] if "/" in path else ""
     return parent or None
@@ -597,6 +610,55 @@ class MemoryStore:
                 results.append({"memory": data, "score": score})
         results.sort(key=lambda item: item["score"], reverse=True)
         return results[: max(0, int(limit))]
+
+    def match_memory_exact(self, text: Any, *, min_len: int = 2) -> dict[str, Any] | None:
+        """0037：确定性记忆匹配（概率路由之前跑的纯读查询）。
+
+        归一化（去全部空白/标点、转小写）后对每条记忆算匹配分：
+          - keywords 任一条（归一化后长度 >= min_len）是输入的子串 → 候选，
+            分 = 该 keyword 的长度；
+          - title 与输入完全相等 / 输入包含 title / title 包含输入
+            （title 长度 >= min_len）→ 候选，分 = title 长度；
+        一条记忆取最高分；全库取最高分，同分按 id 升序取第一条（稳定）。
+        返回 ``{"memory", "score", "matched", "source"}``（source 为
+        "keyword" 或 "title"）；无匹配或任何内部异常 → None。不写库。"""
+        try:
+            normalized_input = _normalize_exact(text)
+            if not normalized_input:
+                return None
+            min_len = max(1, int(min_len))
+            with self._lock:
+                rows = self._conn.execute("SELECT * FROM memory ORDER BY id").fetchall()
+            best: dict[str, Any] | None = None
+            for row in rows:
+                memory = _memory_row(row)
+                top_score = 0
+                matched = ""
+                source = ""
+                keywords_raw = memory.get("keywords")
+                if isinstance(keywords_raw, str):
+                    for keyword in keywords_raw.split(","):
+                        normalized_keyword = _normalize_exact(keyword)
+                        if len(normalized_keyword) >= min_len and normalized_keyword in normalized_input:
+                            if len(normalized_keyword) > top_score:
+                                top_score = len(normalized_keyword)
+                                matched = normalized_keyword
+                                source = "keyword"
+                normalized_title = _normalize_exact(memory.get("title"))
+                if len(normalized_title) >= min_len and (
+                    normalized_title == normalized_input
+                    or normalized_title in normalized_input
+                    or normalized_input in normalized_title
+                ):
+                    if len(normalized_title) > top_score:
+                        top_score = len(normalized_title)
+                        matched = normalized_title
+                        source = "title"
+                if top_score > 0 and (best is None or top_score > best["score"]):
+                    best = {"memory": memory, "score": top_score, "matched": matched, "source": source}
+            return best
+        except Exception:  # noqa: BLE001 - 纯查询绝不抛
+            return None
 
     def merge_memories(self, keep_id: Any, merge_ids: Any) -> dict[str, Any]:
         """0024：把 ``merge_ids`` 的记忆并入 ``keep_id`` 后删除被合并条目。
