@@ -441,16 +441,15 @@ class TestTopProbGate(StoreTestCase):
         self.store.create_index("hello", "hello", "说你好")
         self.store.create_memory("hello", "问好", reply_text="你好呀")
         result = self.route([laya_answer("hello", 0.8)])
-        self.assertTrue(result.hit)  # no runner-up -> margin check skipped；0.8 也过了 0.75 的单候选门槛
+        self.assertTrue(result.hit)  # 单候选：0.8 ≥ 0.55，且无逃生项概率（相对项按 0）
+        self.assertTrue(result.trace[0]["two_way"])
+        self.assertIsNone(result.trace[0]["p_none"])
         self.assertIsNone(result.trace[0]["p2"])
         self.assertEqual(result.trace[0]["n_options"], 2)  # 1 个子节点 + 逃生项
-        # 只有一个真实候选时门槛收紧到 0.75：0.6 判 MISS
+        # 0036 起 n=2 用相对占优（0.55 绝对 + 1.2×p_none）：0.6 在无逃生概率时通过
+        #（旧 0.75 绝对门槛已移除；相对占优不足的例子见 TestTwoWayGate）
         result2 = self.route([laya_answer("hello", 0.6)])
-        self.assertFalse(result2.hit)
-        # n=2 时 p_min 本身就是 max(0.25, 1.5/2)=0.75，所以先命中"概率不足"分支；
-        # TWO_WAY_MIN_PROB 是同一门槛的显式兜底（min_top_prob 被调高时才会走到）。
-        self.assertIn("概率不足", result2.reason)
-        self.assertIn("0.75", result2.reason)
+        self.assertTrue(result2.hit)
 
     def test_missing_probabilities_degrades_without_raising(self):
         build_tree(self.store)
@@ -534,6 +533,10 @@ class TestConfig(StoreTestCase):
                 "same_intent_min_prob": 0.6,
                 "use_preroute": True,  # 0033：前置分流（fail-safe，默认走 agent）
                 "preroute_min_prob": 0.75,
+                "none_override_min_prob": 0.9,  # 0034：逃生项两段判定阈值
+                "none_fallback_min_prob": 0.25,  # 0035：改选落地的地板（防噪声瞎挑）
+                "two_way_min_prob": 0.55,  # 0036：单候选（n=2）绝对门槛（原 0.75）
+                "two_way_margin_ratio": 1.2,  # 0036：相对逃生项占优比例
                 "shortlist_k": 20,
                 "use_shortlist": True,
                 "confidence_threshold": 0.45,  # legacy, readable, unused in gating
@@ -944,6 +947,297 @@ class TestPreRoute(StoreTestCase):
         result = self.route([laya_answer("hello")])  # 答案里没有 kind 键
         self.assertEqual(result.kind, "")
         self.assertEqual(result.kind_p1, 0.0)
+
+
+# ---- 0034：逃生项两段判定（none_override_min_prob） ----
+
+def escape_answer(probabilities: dict, confidence: float = 0.9) -> dict:
+    return laya_answer("__none__", confidence, probabilities)
+
+
+def build_override_tree(store: MemoryStore) -> None:
+    store.create_index("motion", "motion", "移动指令")
+    store.create_index("motion/forward", "forward", "用户让机器人向前走/往前走/前进 时选这个")
+    store.create_memory("motion/forward", "向前走", reply_text="好，我往前走",
+                        keywords="向前走,往前走,前进")
+
+
+class TestNoneOverride(StoreTestCase):
+    def test_none_above_threshold_still_miss(self):
+        self.store.create_index("forward", "forward", "向前走")
+        self.store.create_memory("forward", "向前走", reply_text="好", keywords="向前走")
+        result = self.route(
+            [escape_answer({"__none__": 0.95, "forward": 0.05})],
+            text="讲个笑话",
+        )
+        self.assertFalse(result.hit)  # 阈值以上不推翻：确信不属于
+        self.assertIn("选择了逃生项", result.reason)
+
+    def test_none_below_threshold_overridden_with_trace(self):
+        self.store.create_index("forward", "forward", "向前走")
+        self.store.create_memory("forward", "向前走", reply_text="好，我往前走", keywords="向前走")
+        result = self.route(
+            [escape_answer({"__none__": 0.81, "forward": 0.30})],
+            text="向前走",
+        )
+        self.assertTrue(result.hit)  # 0.81 < 0.9 → 改选真实节点（0.30 ≥ 0.25 地板）继续走
+        self.assertEqual(result.trace[0]["none_overridden"], True)
+        self.assertEqual(result.trace[0]["none_p1"], 0.81)
+
+    def test_overridden_entry_still_guarded_by_judge(self):
+        # 入口放宽 ≠ 绕过守卫：改选后下游 judge_hit 不过 → 仍 MISS
+        self.store.create_index("forward", "forward", "向前走")
+        self.store.create_memory("forward", "向前走", reply_text="好，我往前走", keywords="向前走")
+        result = self.route(
+            [escape_answer({"__none__": 0.81, "forward": 0.30})],
+            text="左转",
+        )
+        self.assertFalse(result.hit)
+        self.assertIn("reverse_coverage_miss", result.reason)
+        self.assertEqual(result.trace[0]["none_overridden"], True)
+
+    def test_none_only_option_still_miss(self):
+        self.store.create_index("forward", "forward", "向前走")
+        self.store.create_memory("forward", "向前走", reply_text="好", keywords="向前走")
+        result = self.route(
+            [escape_answer({"__none__": 0.81})],
+            text="向前走",
+        )
+        self.assertFalse(result.hit)  # 没有真实节点有概率 → 保持 MISS（安全）
+        # 0035 文案：无高置信真实节点 → 保守 MISS
+        self.assertIn("保守 MISS", result.reason)
+        self.assertIn("无高置信节点", result.reason)
+
+    def test_threshold_configurable(self):
+        self.store.create_index("forward", "forward", "向前走")
+        self.store.create_memory("forward", "向前走", reply_text="好", keywords="向前走")
+        result = self.route(
+            [escape_answer({"__none__": 0.81, "forward": 0.15})],
+            text="向前走",
+            config={"none_override_min_prob": 0.5},
+        )
+        self.assertFalse(result.hit)  # 阈值调低到 0.5 → 0.81 也算"确信不属于"
+        self.assertIn("选择了逃生项", result.reason)
+
+    def test_key_regression_paraphrase_now_hits(self):
+        # 关键回归：「再往前走一次」曾被 __none__ 0.81 抢走判 MISS → 现在改选 motion → HIT
+        build_override_tree(self.store)
+        result = self.route(
+            [escape_answer({"__none__": 0.81, "motion": 0.30}),
+             laya_answer("forward", 0.9)],
+            text="再往前走一次",
+        )
+        self.assertTrue(result.hit)
+        self.assertEqual(result.path, "motion/forward")
+        self.assertEqual(result.trace[0]["none_overridden"], True)
+        self.assertEqual(result.trace[0]["none_p1"], 0.81)
+
+    def test_normal_choice_trace_has_no_override(self):
+        build_override_tree(self.store)
+        result = self.route([laya_answer("motion", 0.9), laya_answer("forward", 0.9)], text="向前走")
+        self.assertTrue(result.hit)
+        self.assertFalse(result.trace[0]["none_overridden"])
+        self.assertIsNone(result.trace[0]["none_p1"])
+
+
+# ---- 0035：改选落地地板 + 兜底描述含 keywords（根因修复） ----
+
+class TestNoneFloor(StoreTestCase):
+    def test_noise_real_node_still_miss(self):
+        # 0035：最佳真实节点 p1=0.18 < 0.25 地板 → 是噪声，保守 MISS
+        self.store.create_index("forward", "forward", "向前走")
+        self.store.create_memory("forward", "向前走", reply_text="好，我往前走", keywords="向前走")
+        result = self.route(
+            [escape_answer({"__none__": 0.81, "forward": 0.18})],
+            text="向前走",
+        )
+        self.assertFalse(result.hit)
+        self.assertIn("保守 MISS", result.reason)
+        self.assertIn("无高置信节点", result.reason)
+
+    def test_floor_configurable(self):
+        self.store.create_index("forward", "forward", "向前走")
+        self.store.create_memory("forward", "向前走", reply_text="好，我往前走", keywords="向前走")
+        result = self.route(
+            [escape_answer({"__none__": 0.81, "forward": 0.18})],
+            text="向前走",
+            config={"none_fallback_min_prob": 0.15},
+        )
+        self.assertTrue(result.hit)  # 地板调低到 0.15 → 0.18 落地
+
+
+class TestFallbackKeywords(StoreTestCase):
+    def test_fallback_includes_keywords_from_descendants(self):
+        # movement 节点故意空描述 → 走兜底；criteria 的 key 是 label（"motion"）
+        self.store.create_index("motion", "motion", "")
+        self.store.create_index("motion/forward", "forward", "用户让机器人向前走时选这个")
+        self.store.create_memory("motion/forward", "向前走", keywords="向前走,往前走,前进")
+        self.route([laya_answer("motion", 0.9), laya_answer("forward", 0.9)], text="向前走")
+        desc = self.fake.calls[0]["questions"]["bucket"]["criteria"]["motion"]
+        self.assertIn("用户说法：向前走, 往前走, 前进", desc)  # 子孙记忆的 keywords 拼进来
+        self.assertIn("涉及：forward", desc)
+
+    def test_fallback_keywords_dedup_and_cap(self):
+        self.store.create_index("top", "top", "")
+        self.store.create_memory("top", "m1", keywords="向前走")
+        self.store.create_memory("top", "m2", keywords="向前走,后退")
+        long_keywords = ",".join(f"词{i}" for i in range(1, 14))  # 13 条
+        self.store.create_memory("top", "m3", keywords=long_keywords)
+        self.route([laya_answer("top", 0.9)], text="你好")
+        desc = self.fake.calls[0]["questions"]["bucket"]["criteria"]["top"]
+        self.assertIn("用户说法：向前走, 后退", desc)  # 去重、保持首见顺序
+        # cap=12：向前走 + 后退 + 词1..词10，词11 及之后被截掉
+        user_says = desc.split("用户说法：", 1)[1].split("）", 1)[0]
+        self.assertEqual(len(user_says.split(", ")), 12)
+        self.assertIn("词10", desc)
+        self.assertNotIn("词11", desc)
+        self.assertNotIn("词13", desc)                # 最多 12 条
+
+    def test_fallback_keyword_truncated_to_12_chars(self):
+        self.store.create_index("top", "top", "")
+        self.store.create_memory("top", "m", keywords="这是一个超过十二个字的很长关键词啊")
+        self.route([laya_answer("top", 0.9)], text="你好")
+        desc = self.fake.calls[0]["questions"]["bucket"]["criteria"]["top"]
+        self.assertIn("这是一个超过十二个字的很", desc)  # 前 12 字
+        self.assertNotIn("长关键词啊", desc)             # 截断掉的部分
+
+    def test_fallback_empty_keywords_still_works(self):
+        self.store.create_index("top", "top", "")
+        self.store.create_memory("top", "m1", reply_text="没有关键词的记忆")
+        self.route([laya_answer("top", 0.9)], text="你好")
+        desc = self.fake.calls[0]["questions"]["bucket"]["criteria"]["top"]
+        self.assertNotIn("用户说法", desc)            # 空 keywords 不报错、不出该段
+        self.assertIn("相关记忆：m1", desc)
+
+    def test_fallback_with_keywords_does_not_write_store(self):
+        # fixture 同上：movement 节点空描述、label 是 "motion"
+        self.store.create_index("motion", "motion", "")
+        self.store.create_index("motion/forward", "forward", "用户让机器人向前走时选这个")
+        self.store.create_memory("motion/forward", "向前走", keywords="向前走,往前走,前进")
+        self.route([laya_answer("motion", 0.9), laya_answer("forward", 0.9)], text="向前走")
+        self.assertEqual(self.store.get_index("motion")["description"], "")  # 读时兜底不写库
+
+    def test_root_cause_regression_paraphrase_hits_with_keyword_desc(self):
+        # 关键回归（0035 根因）：root=motion 空描述、下有 forward、记忆 keywords 含
+        # 向前走；Laya 在 motion 与 __none__ 之间选了 motion → 两层门后最终 HIT，
+        # 且传给 Laya 的 criteria 里 motion 的描述含真实说法「向前走」。
+        # 注：单真实候选层的门槛是 0.75（p_min 公式），故 motion 的 p1 用 0.85。
+        self.store.create_index("motion", "motion", "")
+        self.store.create_index("motion/forward", "forward", "用户让机器人向前走时选这个")
+        self.store.create_memory("motion/forward", "向前走", keywords="向前走,往前走,前进")
+        result = self.route(
+            [laya_answer("motion", 0.85, probabilities={"motion": 0.85, "__none__": 0.15}),
+             laya_answer("forward", 0.9)],
+            text="再往前走一次",
+        )
+        self.assertTrue(result.hit)
+        self.assertEqual(result.path, "motion/forward")
+        criteria = self.fake.calls[0]["questions"]["bucket"]["criteria"]
+        self.assertIn("向前走", criteria["motion"])  # 传给 Laya 的描述含真实说法
+
+
+# ---- 0036：单候选（n=2）相对逃生项占优 ----
+
+def build_single_child_tree(store: MemoryStore) -> None:
+    store.create_index("motion", "motion", "移动指令")
+    store.create_index("motion/forward", "forward", "用户让机器人向前走时选这个")
+    store.create_memory("motion/forward", "向前走", reply_text="好，我往前走",
+                        keywords="向前走,往前走,前进")
+
+
+class TestTwoWayGate(StoreTestCase):
+    def test_pass_when_relative_dominant(self):
+        # p1=0.60 ≥ 0.55 且 0.60 ≥ 1.2×0.40=0.48 → 通过
+        build_single_child_tree(self.store)
+        result = self.route(
+            [laya_answer("motion", 0.60, probabilities={"motion": 0.60, "__none__": 0.40}),
+             laya_answer("forward", 0.60, probabilities={"forward": 0.60, "__none__": 0.40})],
+            text="向前走",
+        )
+        self.assertTrue(result.hit)
+        self.assertEqual(result.path, "motion/forward")
+        self.assertTrue(result.trace[0]["two_way"])
+        self.assertEqual(result.trace[0]["p_none"], 0.40)
+
+    def test_fail_below_absolute_floor(self):
+        # p1=0.50 < 0.55 → 不通过
+        build_single_child_tree(self.store)
+        result = self.route(
+            [laya_answer("motion", 0.50, probabilities={"motion": 0.50, "__none__": 0.45})],
+            text="向前走",
+        )
+        self.assertFalse(result.hit)
+        self.assertIn("相对逃生项占优不足", result.reason)
+
+    def test_fail_relative_dominance_insufficient(self):
+        # p1=0.60 ≥ 0.55 但 0.60 < 1.2×0.55=0.66 → 相对占优不足
+        build_single_child_tree(self.store)
+        result = self.route(
+            [laya_answer("motion", 0.60, probabilities={"motion": 0.60, "__none__": 0.55})],
+            text="向前走",
+        )
+        self.assertFalse(result.hit)
+        self.assertIn("相对逃生项占优不足", result.reason)
+
+    def test_no_escape_prob_only_absolute_floor(self):
+        # 逃生项取不到概率 → 相对项按 0，只看 0.55 绝对门槛（树两层，脚本补足）
+        build_single_child_tree(self.store)
+        result = self.route(
+            [laya_answer("motion", 0.60), laya_answer("forward", 0.60)],
+            text="向前走",
+        )
+        self.assertTrue(result.hit)
+        self.assertIsNone(result.trace[0]["p_none"])
+
+    def test_thresholds_configurable(self):
+        build_single_child_tree(self.store)
+        result = self.route(
+            [laya_answer("motion", 0.60, probabilities={"motion": 0.60, "__none__": 0.40})],
+            text="向前走",
+            config={"two_way_min_prob": 0.9},
+        )
+        self.assertFalse(result.hit)  # 绝对门槛调高 → 同样输入不通过
+
+    def test_multi_candidate_unaffected(self):
+        # n>2 维持 p_min + 差距检查逻辑，two_way 不触发。
+        # 注意树有两层：第 1 层 root→top 是单候选（n=2，two_way），第 2 层 top→a/b/c
+        # 才是 3 个真实候选（n=4，走原 p_min + margin 逻辑）。
+        self.store.create_index("top", "top", "顶层")
+        self.store.create_index("top/a", "a", "A 类")
+        self.store.create_index("top/b", "b", "B 类")
+        self.store.create_index("top/c", "c", "C 类")
+        self.store.create_memory("top/a", "A 记忆", reply_text="好")
+        result = self.route(
+            [laya_answer("top", 0.9, probabilities={"top": 0.9, "__none__": 0.1}),
+             laya_answer("a", 0.40, probabilities={"a": 0.40, "b": 0.35, "c": 0.25})],
+            text="A 记忆",
+        )
+        self.assertFalse(result.hit)  # 0.40 ≥ 0.375 过 floor，但 0.40 < 1.5×0.35 差距不足
+        self.assertIn("差距不够", result.reason)
+        self.assertTrue(result.trace[0]["two_way"])    # 第 1 层单候选 n=2
+        self.assertFalse(result.trace[1]["two_way"])   # 第 2 层 3 真实候选 n=4 → 原逻辑
+
+    def test_trace_has_two_way_and_p_none(self):
+        build_single_child_tree(self.store)
+        result = self.route(
+            [laya_answer("motion", 0.63, probabilities={"motion": 0.63, "__none__": 0.30}),
+             laya_answer("forward", 0.63, probabilities={"forward": 0.63, "__none__": 0.30})],
+            text="向前走",
+        )
+        self.assertIn("two_way", result.trace[0])
+        self.assertIn("p_none", result.trace[0])
+        self.assertEqual(result.trace[0]["p_none"], 0.30)
+
+    def test_key_regression_forward_hit_at_063(self):
+        # 关键回归：1 真实候选 + 逃生项，p1=0.63 / p_none=0.30，输入「向前走」→ HIT
+        build_single_child_tree(self.store)
+        result = self.route(
+            [laya_answer("motion", 0.63, probabilities={"motion": 0.63, "__none__": 0.30}),
+             laya_answer("forward", 0.63, probabilities={"forward": 0.63, "__none__": 0.30})],
+            text="向前走",
+        )
+        self.assertTrue(result.hit)  # 0.63 ≥ 0.55 且 0.63 ≥ 0.36（修复前被 0.75 拦死）
+        self.assertEqual(result.path, "motion/forward")
 
 
 if __name__ == "__main__":

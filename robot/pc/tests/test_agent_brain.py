@@ -1100,5 +1100,20 @@ class TestActionArgResolution(AgentTestCase):
         self.assertEqual(validate_action(memory["action"]), [])
 
 
+# ---- 0035：description 要含用户可能说的例子 ----
+
+class TestDescriptionExamplesRequired(AgentTestCase):
+    def test_tool_descriptions_ask_for_user_phrase_examples(self):
+        create_index = next(t for t in AGENT_TOOLS if t["function"]["name"] == "create_index_node")
+        remember = next(t for t in AGENT_TOOLS if t["function"]["name"] == "remember")
+        self.assertIn("例子", create_index["function"]["description"])
+        self.assertIn("例子", remember["function"]["description"])
+
+    def test_miss_prompt_asks_for_user_phrase_examples(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.handle_miss("你好")
+        self.assertIn("用户可能说的例子", fake.calls[0][0]["content"])
+
+
 if __name__ == "__main__":
     unittest.main()

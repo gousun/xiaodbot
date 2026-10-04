@@ -60,6 +60,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
     #（fail-safe：默认走 agent；kind 判别方向可能反，必须有正面证据 + 动作词否决）
     "use_preroute": True,
     "preroute_min_prob": 0.75,
+    # 0034：逃生项两段判定——__none__ 的 p1 达到该阈值才算"确信不属于"；
+    # 低于阈值（如近义改写时的 0.79~0.81）尝试改选概率最高的真实节点继续走
+    "none_override_min_prob": 0.9,
+    # 0035：改选落地地板——最佳真实节点 p1 也要 >= 此值才落地，否则保守 MISS
+    #（0034 复验：没有地板时 Laya 会在 0.12~0.31 的噪声里瞎挑真实节点）
+    "none_fallback_min_prob": 0.25,
+    # 0036：单真实候选（n=2）改用相对逃生项占优——0.75 绝对门槛拦掉了 0.62~0.68
+    # 的有效信号；要求 p1 >= two_way_min_prob 且 p1 >= two_way_margin_ratio × p_none
+    "two_way_min_prob": 0.55,
+    "two_way_margin_ratio": 1.2,
     "shortlist_k": 20,
     "use_shortlist": True,
     # Legacy key (design §4.6): still read for compatibility with old
@@ -122,8 +132,6 @@ def load_config(path: str = "config.json") -> dict[str, Any]:
 # 却命中了 greeting/wave，动作被配成挥手。
 NONE_LABEL = "__none__"
 NONE_DESCRIPTION = "以上都不属于，这是一个全新的、和现有分类都不同的意图"
-# 该层只有 1 个真实候选（+逃生项）时属于低信息量场景，收紧门槛
-TWO_WAY_MIN_PROB = 0.75
 
 
 class LayaClient:
@@ -252,9 +260,40 @@ class LayaClient:
             # >=11 options — display-only, and only gates in degraded mode.
             degraded = p1 is None  # missing/invalid probabilities -> fall back
             p_min = max(float(cfg["min_top_prob"]), _UNIFORM_FLOOR_SCALE / max(n_options, 2))
+            two_way = len(children) == 1
+            p_none = _numeric((probabilities or {}).get(NONE_LABEL))
+            # 0034：逃生项两段判定。p1 达到 none_override_min_prob（默认 0.9）才算
+            # "确信不属于"照旧 MISS；否则改选概率最高的真实子节点继续往下走——
+            # 下游层的门槛与 judge_hit 守卫都还在，入口放宽不等于绕过校验。
+            none_overridden = False
+            none_p1 = None
             if choice == NONE_LABEL:
-                passed = False
-                fail_reason = f"第 {level} 层选择了逃生项：不属于任何已有分类"
+                none_p1 = p1  # 缺概率的降级模式下为 None
+                if none_p1 is not None and none_p1 >= float(cfg["none_override_min_prob"]):
+                    passed = False
+                    fail_reason = f"第 {level} 层选择了逃生项：不属于任何已有分类"
+                else:
+                    override = _pick_real_override(children, probabilities)
+                    override_p1 = (
+                        _numeric(probabilities.get(override["label"]))
+                        if override is not None else None
+                    )
+                    floor = float(cfg["none_fallback_min_prob"])
+                    # 0035：落地也要有地板——最佳真实节点 p1 太低就是噪声，保守 MISS
+                    if override is None or override_p1 is None or override_p1 < floor:
+                        passed = False
+                        detail = f"none_p1={none_p1:.2f}" if none_p1 is not None else "缺概率"
+                        fail_reason = (
+                            f"第 {level} 层逃生项概率不足且无高置信节点"
+                            f"（保守 MISS，{detail}）"
+                        )
+                    else:
+                        chosen = override
+                        choice = chosen["label"]
+                        p1 = override_p1
+                        none_overridden = True
+                        passed = True
+                        fail_reason = ""
             elif chosen is None:
                 passed = False
                 fail_reason = f"第 {level} 层未能选出有效子节点"
@@ -263,16 +302,27 @@ class LayaClient:
                 fail_reason = (
                     f"第 {level} 层概率不足（降级判定：缺 probabilities，confidence={confidence:g}）"
                 )
+            elif two_way:
+                # 0036：n=2（1 真实候选 + 逃生项）改用相对逃生项占优——均匀分布是
+                # 0.5，0.6~0.7 已是有效信号，旧的 0.75 绝对门槛拦掉了正确命中。
+                # 要求：p1 >= two_way_min_prob 且 p1 >= two_way_margin_ratio × p_none。
+                two_way_min = float(cfg["two_way_min_prob"])
+                margin_ratio = float(cfg["two_way_margin_ratio"])
+                p_none_value = p_none if p_none is not None else 0.0
+                if p1 < two_way_min or p1 < margin_ratio * p_none_value:
+                    passed = False
+                    fail_reason = (
+                        f"第 {level} 层仅一个真实候选且相对逃生项占优不足"
+                        f"（p1={p1:g} < max({two_way_min:g}, {margin_ratio:g}×p_none={p_none_value:g}））"
+                    )
+                else:
+                    # 0036 修复：原来这个分支只有失败侧，门通过时 passed 从未赋值，
+                    # 导致 UnboundLocalError（一次回归炸了 28 个测试）。
+                    passed = True
+                    fail_reason = ""
             elif p1 < p_min:
                 passed = False
                 fail_reason = f"第 {level} 层概率不足（p1={p1:g} < {p_min:g}）"
-            elif len(children) == 1 and p1 < TWO_WAY_MIN_PROB:
-                # 只有一个真实候选时 top 概率天然虚高，收紧到 0.75
-                passed = False
-                fail_reason = (
-                    f"第 {level} 层仅一个真实候选且概率不足"
-                    f"（p1={p1:g} < {TWO_WAY_MIN_PROB:g}）"
-                )
             elif p2 is not None and p1 < float(cfg["min_margin_ratio"]) * p2:
                 passed = False
                 fail_reason = f"第 {level} 层与次高项差距不够（p1={p1:g}, p2={p2:g}）"
@@ -289,6 +339,10 @@ class LayaClient:
                     "probabilities": probabilities,
                     "need_agent_prob": need_prob,
                     "desc_fallbacks": desc_fallbacks,
+                    "none_overridden": none_overridden,
+                    "none_p1": none_p1,
+                    "two_way": two_way,
+                    "p_none": p_none,
                     "kind": kind,
                     "kind_p1": kind_p1,
                     "p1": p1,
@@ -562,6 +616,26 @@ def judge_hit(text: Any, memory: Mapping[str, Any], *, overlap_threshold: float 
     return True, "overlap_pass"
 
 
+def _pick_real_override(children: list, probabilities: Mapping[str, Any]) -> dict | None:
+    """0034：逃生项被推翻时，从真实子节点里挑概率最高者（忽略 __none__ 与
+    无概率/未知 label 的项）；没有任何真实节点有概率 → None（调用方保持 MISS）。"""
+    best_label: str | None = None
+    best_prob: float | None = None
+    for label, value in probabilities.items():
+        if label == NONE_LABEL:
+            continue
+        prob = _numeric(value)
+        if prob is None:
+            continue
+        if not any(child.get("label") == label for child in children):
+            continue
+        if best_prob is None or prob > best_prob:
+            best_label, best_prob = label, prob
+    if best_label is None:
+        return None
+    return next(child for child in children if child["label"] == best_label)
+
+
 def _fallback_node_description(store: Any, node: Mapping[str, Any]) -> str:
     """0028：为空 description 的索引节点生成兜底描述（只读，不写库）。
 
@@ -578,22 +652,32 @@ def _fallback_node_description(store: Any, node: Mapping[str, Any]) -> str:
         if len(child_labels) >= 5:
             break
     memory_titles: list[str] = []
+    keywords: list[str] = []
     node_path = str(node.get("path") or "").strip()
     if node_path:
         # 含子孙节点（简报示例：movement 下无直接记忆，但 movement/forward 有 → 也要出现）
         for memory in store.find_memories(node_path, include_descendants=True) or []:
-            title = str(memory.get("title") or "").strip()
-            if title:
-                memory_titles.append(title)
-            if len(memory_titles) >= 5:
-                break
-    if child_labels and memory_titles:
-        return f"{label}（涉及：{'、'.join(child_labels)}）；相关记忆：{'、'.join(memory_titles)}"
+            if len(memory_titles) < 5:
+                title = str(memory.get("title") or "").strip()
+                if title:
+                    memory_titles.append(title)
+            # 0035：keywords 里存的正是用户的真实说法，必须拼进兜底描述
+            #（去重、最多 12 条、每条截断到 12 字）
+            raw_keywords = memory.get("keywords")
+            if isinstance(raw_keywords, str):
+                for kw in raw_keywords.split(","):
+                    kw = kw.strip()[:12]
+                    if kw and kw not in keywords and len(keywords) < 12:
+                        keywords.append(kw)
+    head = f"{label}（用户说法：{', '.join(keywords)}）" if keywords else label
+    sections: list[str] = []
     if child_labels:
-        return f"{label}（涉及：{'、'.join(child_labels)}）"
+        sections.append(f"涉及：{'、'.join(child_labels)}")
     if memory_titles:
-        return f"{label}（相关记忆：{'、'.join(memory_titles)}）"
-    return f"与 {label} 相关的内容"
+        sections.append(f"相关记忆：{'、'.join(memory_titles)}")
+    if not keywords and not sections:
+        return f"与 {label} 相关的内容"
+    return head + ("；" + "；".join(sections) if sections else "")
 
 
 def _error_detail(raw: bytes) -> str:

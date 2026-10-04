@@ -56,6 +56,8 @@
     "same_intent_min_prob": 0.6,
     "use_preroute": true,
     "preroute_min_prob": 0.75,
+    "none_override_min_prob": 0.9,
+    "none_fallback_min_prob": 0.25,
     "shortlist_k": 20,
     "use_shortlist": true,
     "unavailable_policy": "agent"
