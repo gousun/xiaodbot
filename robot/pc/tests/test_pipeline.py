@@ -678,8 +678,10 @@ class TestPreRouteDivert(PipelineTestCase):
     def test_answer_only_goes_to_llm_not_agent(self):
         reply = FakeReply(text="今天晴天哦")
         agent = FakeAgent()
+        # 0039：前置分流默认已关闭（实测不可用），本用例覆盖机制本身，故显式打开。
         result = self.pipeline(
-            laya=FakeLaya(route_result=self.answer_only_miss()), reply=reply, agent=agent
+            laya=FakeLaya(route_result=self.answer_only_miss()), reply=reply, agent=agent,
+            config={"laya": {"use_preroute": True}},
         ).process("今天天气怎么样")
         self.assertEqual(agent.miss_calls, [])
         self.assertEqual(len(reply.calls), 1)

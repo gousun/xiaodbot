@@ -531,7 +531,7 @@ class TestConfig(StoreTestCase):
                 "miss_on_low_overlap": 0.34,  # 0029/0030：judge_hit 兜底 overlap 阈值
                 "use_same_intent_check": True,  # 0030：Laya 同义二次复核
                 "same_intent_min_prob": 0.6,
-                "use_preroute": True,  # 0033：前置分流（fail-safe，默认走 agent）
+                "use_preroute": False,  # 0039：实测不可用，默认关闭（详见 laya_client 注释）
                 "preroute_min_prob": 0.75,
                 "none_override_min_prob": 0.9,  # 0034：逃生项两段判定阈值
                 "none_fallback_min_prob": 0.25,  # 0035：改选落地的地板（防噪声瞎挑）

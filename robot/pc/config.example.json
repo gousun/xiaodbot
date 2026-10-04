@@ -54,7 +54,7 @@
     "miss_on_low_overlap": 0.34,
     "use_same_intent_check": true,
     "same_intent_min_prob": 0.6,
-    "use_preroute": true,
+    "use_preroute": false,
     "preroute_min_prob": 0.75,
     "none_override_min_prob": 0.9,
     "none_fallback_min_prob": 0.25,

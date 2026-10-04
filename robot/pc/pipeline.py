@@ -278,7 +278,7 @@ class ProcessingPipeline:
             # 便宜直答：use_preroute 开、kind=answer_only、置信度达标、无动作词、非强制。
             #（R3 教训：Laya 判别方向可能反，必须有正面证据 + 动作词一票否决。）
             use_answer_only = (
-                bool(self._config["laya"].get("use_preroute", True))
+                bool(self._config["laya"].get("use_preroute", False))
                 and route.kind == "answer_only"
                 and route.kind_p1 >= float(self._config["laya"].get("preroute_min_prob", 0.75))
                 and not any(word in str(text or "") for word in PREROUTE_ACTION_CUES)
