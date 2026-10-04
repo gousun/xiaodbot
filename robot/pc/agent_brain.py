@@ -54,9 +54,12 @@ AGENT_SYSTEM_PROMPT = (
     "索引路径形如 greeting/hello（斜杠分层），没有 root 这种节点，也不能为空；"
     "改动或查看索引前必须先调 list_index_tree，只能使用其返回里出现过的 path。"
     + action_model.JOINT_RULES_TEXT  # 0020 (R2)：关节/履带能力边界写死，单一来源
+    + "节奏要求：能一步完成就别分多步；不要重复调用同一个工具；"
+    "不确定索引路径时才调 list_index_tree（树小不用先探查）；"
+    "建完记忆/给完回复就立刻 finish。建记忆优先用 remember（一次调用完成建索引+写记忆）。"
 )
 TRIGGER_INSTRUCTIONS: dict[str, str] = {
-    "miss": "用户刚才的话没有命中任何记忆。请判断是否值得建新记忆：值得就先用 find_similar_memories 查重——已有相似度 ≥ 0.75 的记忆就 update_memory 更新它（补 keywords/notes/更好的 reply_text），不要新建；没有相似记忆才建索引+记忆+动作；建索引节点时必须同时给出 description（空描述会让路由失败），且 description 要写明区别——与已有兄弟节点语义接近时，必须写清什么时候选它、不选谁。收尾**必须**调用 finish：reply_text 写「你要直接对用户说的那句话」（口语、50 字以内、不要提记忆/索引/工具这些内部词），summary 写你做了什么改动。",
+    "miss": "用户刚才的话没有命中任何记忆。请判断是否值得建新记忆：值得就先用 find_similar_memories 查重——已有相似度 ≥ 0.75 的记忆就 update_memory 更新它（补 keywords/notes/更好的 reply_text），不要新建；没有相似记忆才建记忆：**优先用 remember 一步完成建索引+写记忆**（不要拆成 create_index_node+create_memory 两步），需要单独建索引用 create_index_node；建索引节点时必须同时给出 description（空描述会让路由失败），且 description 要写明区别——与已有兄弟节点语义接近时，必须写清什么时候选它、不选谁。收尾**必须**调用 finish：reply_text 写「你要直接对用户说的那句话」（口语、50 字以内、不要提记忆/索引/工具这些内部词），summary 写你做了什么改动。",
     "idle": "现在是空闲整理时间。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述（description 不能留空，新建索引节点也必须同时给 description，否则路由会失败）、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
     "manual": "用户手动触发了整理。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述（description 不能留空，新建索引节点也必须同时给 description，否则路由会失败）、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
     "regenerate": "上一次生成的动作被用户拒绝了。请用 build_action 生成一个与上次明显不同的动作，用 build_expression 换一个相配的表情，并给出新的简短回复。",
@@ -215,6 +218,26 @@ AGENT_TOOLS: list[dict] = [
         "列出全部真实索引节点（roots 列表，每个节点带 path/label/description/children/memory_count；"
         "不含虚拟根节点，返回里出现的每个 path 都可直接用于 get/update）",
         {},
+    ),
+    _tool(
+        "remember",
+        "一步完成「确保索引节点存在 + 写入记忆」——MISS 建记忆的优先选择，"
+        "比 create_index_node+create_memory 少 1~2 次往返。索引已存在时不覆盖已有 description"
+        "（原描述为空时才用新描述补上）；节点不存在时 label/description 必填",
+        {
+            "index_path": {"type": "string", "description": "索引路径，如 greeting/hello"},
+            "label": {"type": "string", "description": "给路由用的短标识（英文/拼音）；节点已存在可省略"},
+            "description": {"type": "string",
+                            "description": "给路由用的中文描述（要能区分兄弟节点）；节点已存在可省略"},
+            "title": {"type": "string"},
+            "reply_text": {"type": "string", "description": "可复用的回复"},
+            "keywords": {"type": "string", "description": "逗号分隔关键词"},
+            "action": {"type": "object", "description": "ActionSpec，可省略（记忆不一定有动作）"},
+            "expression": {"type": ["string", "object"],
+                           "description": "内置表情名（happy/sad/angry/sleepy 等）或完整 expression spec；省略＝无表情"},
+            "notes": {"type": "string"},
+        },
+        ["index_path", "title"],
     ),
     _tool(
         "search_memory",
@@ -399,6 +422,9 @@ def should_run_idle(last_run_ts: Any, now_ts: Any, interval_sec: Any) -> bool:
 MIN_IDLE_INTERVAL_SEC = 60
 DEFAULT_IDLE_INTERVAL_SEC = 600
 
+# 0031：agent 单轮最大步数默认值（原 8，收紧到 5 以压耗时）。
+DEFAULT_MAX_STEPS = 5
+
 
 def normalize_idle_interval(value: Any) -> int:
     """Idle 间隔归一化：非法/缺失 → 默认 600；数字（含数字字符串）先取整；
@@ -444,6 +470,7 @@ def load_agent_config(config: Mapping[str, Any] | None = None, path: str = "conf
         "temperature": DEFAULT_TEMPERATURE,
         "timeout": DEFAULT_TIMEOUT,
         "max_tokens": None,
+        "max_steps": DEFAULT_MAX_STEPS,  # 0031
     }
     for key, default in merged.items():
         value = section.get(key)
@@ -485,15 +512,25 @@ class AgentBrain:
         client: Any = None,
         config: Mapping[str, Any] | None = None,
         client_factory: Any = None,
-        max_steps: int = 8,
+        max_steps: int | None = None,
     ) -> None:
         self._store = store
         self._client = client
         self._config = config
         self._client_factory = client_factory
-        self._max_steps = max(1, int(max_steps))
+        # 0031：max_steps 未显式给定时，读 config.agent.max_steps，再兜底 DEFAULT_MAX_STEPS
+        if max_steps is None:
+            agent_cfg = config.get("agent") if isinstance(config, Mapping) else None
+            if isinstance(agent_cfg, Mapping):
+                max_steps = agent_cfg.get("max_steps")
+        try:
+            max_steps = int(max_steps)
+        except (TypeError, ValueError):
+            max_steps = DEFAULT_MAX_STEPS
+        self._max_steps = max(1, max_steps)
         self._handlers: dict[str, Any] = {
             "list_index_tree": self._tool_list_index_tree,
+            "remember": self._tool_remember,
             "search_memory": self._tool_search_memory,
             "find_similar_memories": self._tool_find_similar_memories,
             "get_index_node": self._tool_get_index_node,
@@ -641,7 +678,7 @@ class AgentBrain:
                     finish_summary = _clean_str(parsed.get("summary"))
                     finish_reply = _clean_str(parsed.get("reply_text"))
                 elif parsed.get("ok") is True:
-                    if name == "create_memory":
+                    if name in ("create_memory", "remember"):
                         memory_id = parsed.get("memory_id")
                         memory_created = True
                         changes.append({"op": name, "target": f"memory:{memory_id}"})
@@ -758,6 +795,39 @@ class AgentBrain:
         except ValueError as exc:
             return {"error": str(exc)}
         return {"ok": True, **result}
+
+    def _tool_remember(self, args: dict) -> dict:
+        """0031：复合工具——一步完成「确保索引节点存在 + 写入记忆」。
+
+        description 覆盖规则：节点已存在时**不覆盖**已有非空 description（保持路由
+        稳定）；原描述为空时才用本次传入的描述补上（0028：空描述破坏路由）。
+        任一步失败回错误字符串（不抛）。"""
+        index_path = _clean_str(args.get("index_path"))
+        title = _clean_str(args.get("title"))
+        if not index_path or not title:
+            return {"error": "index_path and title are required"}
+        node = self._store.get_index(index_path)
+        if node is None:
+            label = _clean_str(args.get("label"))
+            description = str(args.get("description") or "")
+            if not label or not description.strip():
+                return {"error": "label and description are required when the index node does not exist"}
+            created = self._tool_create_index_node(
+                {"path": index_path, "label": label, "description": description}
+            )
+            if created.get("error"):
+                return created
+        elif not str(node.get("description") or "").strip() and _clean_str(args.get("description")):
+            self._store.update_index(index_path, description=_clean_str(args.get("description")))
+        result = self._tool_create_memory(args)
+        if result.get("error"):
+            return result
+        return {
+            "ok": True,
+            "memory_id": result.get("memory_id"),
+            "path": index_path,
+            "expression": result.get("expression"),
+        }
 
     def _tool_get_index_node(self, args: dict) -> dict:
         path = _clean_str(args.get("path"))

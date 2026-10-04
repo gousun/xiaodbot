@@ -23,7 +23,8 @@
     "temperature": 0.3,
     "thinking": "enabled",
     "idle_interval_sec": 600,
-    "max_regenerate": 3
+    "max_regenerate": 3,
+    "max_steps": 5
   },
   "tts": {
     "provider": "mimo",

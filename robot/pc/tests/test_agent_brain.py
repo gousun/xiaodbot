@@ -20,6 +20,7 @@ from agent_brain import (
     AgentBrain,
     AgentLLMError,
     DEFAULT_MISS_REPLY,
+    load_agent_config,
     should_run_idle,
 )
 from memory_store import MemoryStore
@@ -383,10 +384,12 @@ class TestClientConstruction(AgentTestCase):
         self.assertEqual(
             {tool["function"]["name"] for tool in AGENT_TOOLS},
             {
-                "list_index_tree", "search_memory", "find_similar_memories", "get_index_node",
-                "create_index_node", "update_index_node", "create_memory", "update_memory",
-                "delete_memory", "merge_memories", "build_action", "build_expression", "finish",
-                # 0012b 新增 build_expression；0024 新增 find_similar_memories / merge_memories
+                "list_index_tree", "remember", "search_memory", "find_similar_memories",
+                "get_index_node", "create_index_node", "update_index_node", "create_memory",
+                "update_memory", "delete_memory", "merge_memories", "build_action",
+                "build_expression", "finish",
+                # 0012b build_expression；0024 find_similar_memories/merge_memories；
+                # 0031 remember（复合工具）
             },
         )
 
@@ -872,6 +875,114 @@ class TestDescriptionDistinctiveness(AgentTestCase):
         brain.handle_miss("你好")
         system_content = fake.calls[0][0]["content"]
         self.assertIn("写明区别", system_content)
+
+
+# ---- 0031：remember 复合工具 + 步数收紧 ----
+
+class TestRememberTool(AgentTestCase):
+    def test_remember_creates_index_and_memory_in_one_call(self):
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", index_path="motion/spin", label="spin",
+                                           description="转圈动作", title="转个圈", reply_text="好，转一圈",
+                                           keywords="转圈")]),
+                assistant("好，记住啦", [tool_call("c2", "finish", reply_text="好，记住啦", summary="建了记忆")]),
+            ]
+        )
+        result = brain.handle_miss("转个圈")
+        node = self.store.get_index("motion/spin")
+        self.assertIsNotNone(node)                              # 索引一次建出
+        self.assertEqual(node["description"], "转圈动作")
+        memories = self.store.find_memories("motion/spin")
+        self.assertEqual(len(memories), 1)                      # 记忆同轮写入
+        self.assertEqual(memories[0]["reply_text"], "好，转一圈")
+        self.assertTrue(result["memory_created"])
+        self.assertEqual(result["memory_id"], memories[0]["id"])
+        self.assertIn({"op": "remember", "target": f"memory:{memories[0]['id']}"}, result["changes"])
+
+    def test_remember_existing_node_keeps_description(self):
+        self.store.ensure_path("greeting", description="打招呼类")
+        self.store.create_index("greeting/hello", "hello", "说你好")
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", index_path="greeting/hello",
+                                           title="再问好", reply_text="嗨呀")]),
+                assistant("好", [tool_call("c2", "finish", reply_text="好", summary="ok")]),
+            ]
+        )
+        brain.run("记一下")
+        self.assertEqual(self.store.get_index("greeting/hello")["description"], "说你好")  # 不覆盖
+        self.assertEqual(len(self.store.find_memories("greeting/hello")), 1)
+
+    def test_remember_backfills_empty_description_only(self):
+        self.store.ensure_path("greeting/empty")
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", index_path="greeting/empty",
+                                           description="补上的描述", title="x")]),
+                assistant("好", [tool_call("c2", "finish", reply_text="好", summary="ok")]),
+            ]
+        )
+        brain.run("记一下")
+        self.assertEqual(self.store.get_index("greeting/empty")["description"], "补上的描述")
+
+    def test_remember_missing_params_error_not_raise(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", title="只有标题")]),
+                assistant("index_path 不能少"),
+            ]
+        )
+        result = brain.run("记一下")  # 不抛、循环继续
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn('"error"', content)
+        self.assertIn("index_path and title are required", content)
+        self.assertEqual(result["reply_text"], "index_path 不能少")
+
+    def test_remember_new_node_requires_label_and_description(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", index_path="brand/new", title="x")]),
+                assistant("我补上 label 和 description"),
+            ]
+        )
+        brain.run("记一下")
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn("label and description are required", content)
+        self.assertIsNone(self.store.get_index("brand/new"))  # 没建出空描述节点
+
+    def test_remember_memory_findable(self):
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", index_path="g", label="g",
+                                           description="G 类", title="苹果偏好",
+                                           reply_text="你喜欢苹果", keywords="苹果")]),
+                assistant("记住了", [tool_call("c2", "finish", reply_text="记住了", summary="ok")]),
+            ]
+        )
+        brain.handle_miss("记住我喜欢吃苹果")
+        memories = self.store.find_memories("g")
+        self.assertEqual(len(memories), 1)
+        self.assertEqual(memories[0]["title"], "苹果偏好")
+
+
+class TestMaxStepsAndPrompt(AgentTestCase):
+    def test_max_steps_default_is_five(self):
+        brain = AgentBrain(self.store)
+        self.assertEqual(brain._max_steps, 5)
+        self.assertEqual(load_agent_config({})["max_steps"], 5)
+
+    def test_max_steps_reads_config_when_not_explicit(self):
+        brain = AgentBrain(self.store, config={"agent": {"max_steps": 6}})
+        self.assertEqual(brain._max_steps, 6)
+
+    def test_prompt_contains_speed_constraints(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.handle_miss("你好")
+        system_content = fake.calls[0][0]["content"]
+        self.assertIn("remember", system_content)  # 实现措辞是「优先使用 remember」，断言关键词即可
+        self.assertIn("不要重复调用同一个工具", system_content)
+        self.assertIn("立刻 finish", system_content)
 
 
 if __name__ == "__main__":
