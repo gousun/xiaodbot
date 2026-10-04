@@ -1,0 +1,412 @@
+"""Tests for pipeline (route -> reply/agent -> device package + hit_log).
+
+No network / no real Laya / no real LLM: laya, reply and agent are fakes; the
+store is a real MemoryStore in a TemporaryDirectory; the clock is injectable.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+
+from action_model import validate_action
+from laya_client import LayaError, RouteResult
+from pipeline import ProcessingPipeline
+from protocol import ALL_TYPES, TYPE_REPLY_PACKAGE
+from memory_store import MemoryStore
+
+
+def wave_spec() -> dict:
+    return {
+        "name": "wave",
+        "duration_ms": 500,
+        "keyframes": [
+            {"t": 0, "joints": {"head_lift": 90}},
+            {"t": 500, "joints": {"head_lift": 140}},
+        ],
+    }
+
+
+def make_memory(mid: int = 42, need_agent: int = 0, action: dict | None = None) -> dict:
+    return {
+        "id": mid,
+        "index_path": "greeting/hello",
+        "title": "问好",
+        "keywords": "你好",
+        "reply_text": "你好呀",
+        "action": action,
+        "need_agent": need_agent,
+        "notes": "",
+        "hit_count": 0,
+        "satisfaction": None,
+        "created_at": "2026-01-01T00:00:00",
+        "updated_at": "2026-01-01T00:00:00",
+    }
+
+
+def hit_route(memory: dict | None = None, need_agent: bool = False, trace: list | None = None) -> RouteResult:
+    return RouteResult(
+        hit=True,
+        path="greeting/hello",
+        memory=memory if memory is not None else make_memory(),
+        confidence=0.9,
+        need_agent=need_agent,
+        trace=trace or [],
+        reason="命中记忆「问好」",
+    )
+
+
+def miss_route(need_agent: bool = False, trace: list | None = None) -> RouteResult:
+    return RouteResult(
+        hit=False,
+        path=None,
+        memory=None,
+        confidence=0.2,
+        need_agent=need_agent,
+        trace=trace or [],
+        reason="索引为空",
+    )
+
+
+AGENT_RESULT = {
+    "reply_text": "我来学",
+    "action": None,
+    "memory_id": 7,
+    "index_path": "new/node",
+    "summary": "造了记忆",
+    "steps": 1,
+    "steps_exhausted": False,
+    "changes": [],
+    "job_id": 1,
+}
+
+
+class FakeLaya:
+    def __init__(self, route_result=None, error: Exception | None = None) -> None:
+        self.route_result = route_result
+        self.error = error
+        self.calls: list[dict] = []
+
+    def route_text(self, text, store, config=None):
+        self.calls.append({"text": text, "store": store, "config": config})
+        if self.error is not None:
+            raise self.error
+        return self.route_result
+
+
+class FakeReply:
+    def __init__(self, text: str = "好的呀", fell_back: bool = False) -> None:
+        self.text = text
+        self.fell_back = fell_back
+        self.calls: list[dict] = []
+
+    def generate_with_fallback(self, user_text, memory=None, *, history=None):
+        self.calls.append({"user_text": user_text, "memory": memory, "history": history})
+        return (self.text, self.fell_back)
+
+
+_DEFAULT = object()
+
+
+class FakeAgent:
+    def __init__(self, result=_DEFAULT) -> None:
+        # result=None 显式表示"agent 返回 None"（测缺字段容错）；不传用默认结果。
+        self.result = dict(AGENT_RESULT) if result is _DEFAULT else result
+        self.miss_calls: list[dict] = []
+        self.regenerate_calls: list[dict] = []
+        self.organize_calls: list[dict] = []
+
+    def handle_miss(self, user_text, *, history=None):
+        self.miss_calls.append({"user_text": user_text, "history": history})
+        return self.result
+
+    def regenerate(self, user_text, previous_action, feedback="", *, history=None):
+        self.regenerate_calls.append(
+            {"user_text": user_text, "previous_action": previous_action, "feedback": feedback}
+        )
+        return self.result
+
+    def organize(self, trigger: str = "idle"):
+        self.organize_calls.append({"trigger": trigger})
+        return {"summary": "整理完成", "changes": [{"op": "update_memory", "target": "memory:1"}]}
+
+
+class PipelineTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = MemoryStore(os.path.join(self._tmp.name, "memory.db"))
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self._tmp.cleanup()
+
+    def pipeline(self, *, laya=None, reply=None, agent=None, config=None, clock=None) -> ProcessingPipeline:
+        return ProcessingPipeline(
+            self.store,
+            laya=laya if laya is not None else FakeLaya(route_result=miss_route()),
+            reply=reply if reply is not None else FakeReply(),
+            agent=agent if agent is not None else FakeAgent(),
+            config=config if config is not None else {},
+            clock=clock,
+        )
+
+
+class TestProcessPaths(PipelineTestCase):
+    def test_hit_uses_reply_with_the_hit_memory(self):
+        memory = make_memory()
+        route = RouteResult(hit=True, path="greeting/hello", memory=memory, confidence=0.9,
+                            need_agent=False, trace=[], reason="命中")
+        reply = FakeReply(text="你好呀，我是小 S")
+        agent = FakeAgent()
+        result = self.pipeline(laya=FakeLaya(route_result=route), reply=reply, agent=agent).process("你好")
+        self.assertTrue(result.hit)
+        self.assertEqual(result.route_path, "greeting/hello")
+        self.assertEqual(result.memory_id, 42)
+        self.assertEqual(result.reply_text, "你好呀，我是小 S")
+        self.assertFalse(result.used_agent)
+        self.assertFalse(result.fallback_used)
+        self.assertEqual(reply.calls[0]["memory"], memory)  # 命中的那条记忆原样传给 reply
+        self.assertEqual(agent.miss_calls, [])
+
+    def test_miss_calls_agent(self):
+        reply = FakeReply()
+        agent = FakeAgent()
+        result = self.pipeline(laya=FakeLaya(route_result=miss_route()), reply=reply, agent=agent).process("讲个笑话")
+        self.assertFalse(result.hit)
+        self.assertTrue(result.used_agent)
+        self.assertEqual(result.reply_text, "我来学")
+        self.assertEqual(result.memory_id, 7)
+        self.assertEqual(result.route_path, "new/node")
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertEqual(reply.calls, [])
+
+    def test_memory_need_agent_flag_routes_to_agent(self):
+        route = RouteResult(hit=True, path="greeting/hello", memory=make_memory(need_agent=1),
+                            confidence=0.9, need_agent=False, trace=[], reason="命中")
+        reply = FakeReply()
+        agent = FakeAgent()
+        result = self.pipeline(laya=FakeLaya(route_result=route), reply=reply, agent=agent).process("你好")
+        self.assertTrue(result.used_agent)
+        self.assertTrue(result.need_agent)
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertEqual(reply.calls, [])
+
+    def test_force_agent_flag_routes_to_agent(self):
+        reply = FakeReply()
+        agent = FakeAgent()
+        result = self.pipeline(laya=FakeLaya(route_result=hit_route()), reply=reply, agent=agent).process(
+            "你好", force_agent=True
+        )
+        self.assertTrue(result.used_agent)
+        self.assertTrue(result.need_agent)
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertEqual(reply.calls, [])
+
+    def test_route_need_agent_flag_routes_to_agent(self):
+        route = RouteResult(hit=True, path="greeting/hello", memory=make_memory(), confidence=0.9,
+                            need_agent=True, trace=[], reason="命中但疑似超出记忆")
+        agent = FakeAgent()
+        result = self.pipeline(laya=FakeLaya(route_result=route), agent=agent).process("你好")
+        self.assertTrue(result.used_agent)
+        self.assertTrue(result.need_agent)
+        self.assertEqual(len(agent.miss_calls), 1)
+
+    def test_laya_error_policy_agent_default(self):
+        agent = FakeAgent()
+        reply = FakeReply()
+        result = self.pipeline(
+            laya=FakeLaya(error=LayaError("refused")), reply=reply, agent=agent, config={}
+        ).process("你好")
+        self.assertFalse(result.hit)
+        self.assertEqual(result.route_reason, "laya_unavailable")
+        self.assertTrue(result.used_agent)
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertEqual(reply.calls, [])
+        self.assertEqual(self.store.recent_hits()[0]["outcome"], "laya_unavailable")
+
+    def test_laya_error_policy_reply(self):
+        reply = FakeReply(text="凑合答")
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(error=LayaError("refused")),
+            reply=reply,
+            agent=agent,
+            config={"laya": {"unavailable_policy": "reply"}},
+        ).process("你好")
+        self.assertEqual(result.route_reason, "laya_unavailable")
+        self.assertFalse(result.used_agent)
+        self.assertEqual(result.reply_text, "凑合答")
+        self.assertEqual(len(reply.calls), 1)
+        self.assertIsNone(reply.calls[0]["memory"])
+        self.assertEqual(agent.miss_calls, [])
+
+    def test_process_never_raises_on_garbage(self):
+        agent = FakeAgent(result={})  # agent 返回缺字段
+        pipeline = self.pipeline(laya=FakeLaya(route_result=hit_route()), agent=agent)
+        for text in ("", None, "正常输入"):
+            result = pipeline.process(text)
+            self.assertIsInstance(result.reply_text, str)
+            self.assertIsInstance(result.package, dict)
+        # agent 返回非 dict、命中记忆为 None 也不抛
+        pipeline = self.pipeline(
+            laya=FakeLaya(route_result=RouteResult(hit=True, path="p", memory=None, confidence=0.9,
+                                                   need_agent=False, trace=[], reason="x")),
+            agent=FakeAgent(result=None),
+        )
+        result = pipeline.process("你好")
+        self.assertFalse(result.used_agent)
+        self.assertEqual(result.reply_text, "好的呀")
+
+    def test_no_laya_client_still_degrades_to_agent(self):
+        # laya=None 时 pipeline 会按配置自建客户端；索引为空 → 走 MISS 分支交给 agent，绝不抛。
+        # （"laya_unavailable" 这条路径由 FakeLaya(error=LayaError) 的两个用例专门覆盖，见本文件 219/232 行附近。）
+        agent = FakeAgent()
+        result = self.pipeline(laya=None, agent=agent).process("你好")
+        self.assertTrue(result.used_agent)
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertFalse(result.hit)
+        self.assertTrue(result.route_reason)
+
+
+class TestPackageAndLog(PipelineTestCase):
+    def test_package_structure_fields(self):
+        result = self.pipeline(laya=FakeLaya(route_result=hit_route())).process("你好")
+        package = result.package
+        self.assertEqual(package["type"], "reply.package")
+        self.assertEqual(package["proto"], 1)
+        self.assertEqual(package["text"], "好的呀")
+        self.assertIsNone(package["action"])
+        self.assertEqual(package["memory_id"], 42)
+        self.assertIsInstance(package["ts"], float)
+        self.assertEqual(
+            package["tts"],
+            {"format": "pcm_s16le", "sample_rate": 16000, "channels": 1},
+        )
+
+    def test_package_carries_valid_action(self):
+        spec = wave_spec()
+        route = RouteResult(hit=True, path="greeting/hello", memory=make_memory(action=spec),
+                            confidence=0.9, need_agent=False, trace=[], reason="命中")
+        result = self.pipeline(laya=FakeLaya(route_result=route)).process("你好")
+        self.assertEqual(result.package["action"], spec)
+
+    def test_package_drops_invalid_action(self):
+        bad = {"name": "broken", "duration_ms": 0, "keyframes": []}
+        route = RouteResult(hit=True, path="greeting/hello", memory=make_memory(action=bad),
+                            confidence=0.9, need_agent=False, trace=[], reason="命中")
+        result = self.pipeline(laya=FakeLaya(route_result=route)).process("你好")
+        self.assertIsNone(result.package["action"])
+        self.assertIsNotNone(validate_action(bad))  # 确认那确实是非法 spec
+
+    def test_hit_log_outcome_hit(self):
+        self.pipeline(laya=FakeLaya(route_result=hit_route())).process("你好")
+        row = self.store.recent_hits()[0]
+        self.assertEqual(row["outcome"], "hit")
+        self.assertEqual(row["memory_id"], 42)
+        self.assertEqual(row["route_path"], "greeting/hello")
+        self.assertEqual(row["confidence"], 0.9)
+
+    def test_hit_log_outcome_miss(self):
+        self.pipeline(laya=FakeLaya(route_result=miss_route())).process("讲个笑话")
+        row = self.store.recent_hits()[0]
+        self.assertEqual(row["outcome"], "miss")
+
+    def test_hit_log_outcome_agent_created(self):
+        route = RouteResult(hit=True, path="greeting/hello", memory=make_memory(need_agent=1),
+                            confidence=0.9, need_agent=False, trace=[], reason="命中")
+        self.pipeline(laya=FakeLaya(route_result=route)).process("你好")
+        self.assertEqual(self.store.recent_hits()[0]["outcome"], "agent_created")
+
+    def test_trace_passthrough(self):
+        trace = [{"level": 1, "parent": "", "choice": "greeting", "confidence": 0.9, "probabilities": {}}]
+        result = self.pipeline(laya=FakeLaya(route_result=hit_route(trace=trace))).process("你好")
+        self.assertEqual(result.trace, trace)
+
+    def test_history_passthrough(self):
+        history = [{"role": "user", "content": "在吗"}]
+        reply = FakeReply()
+        self.pipeline(laya=FakeLaya(route_result=hit_route()), reply=reply).process("你好", history=history)
+        self.assertEqual(reply.calls[0]["history"], history)
+
+    def test_latency_ms_recorded_with_injected_clock(self):
+        values = iter([1000.0, 1002.5])
+        result = self.pipeline(
+            laya=FakeLaya(route_result=hit_route()), clock=lambda: next(values)
+        ).process("你好")
+        self.assertEqual(result.latency_ms, 2500)
+        self.assertEqual(result.package["ts"], 1002.5)
+
+
+class TestSatisfactionAndIdle(PipelineTestCase):
+    def seed_memory(self, action: dict | None = None) -> int:
+        self.store.create_index("greeting", "greeting", "问候类")  # 父节点必须先建，否则 create_index 正确地抛 ValueError
+        self.store.create_index("greeting/hello", "hello", "说你好")
+        return self.store.create_memory("greeting/hello", "问好", reply_text="你好呀", action=action)
+
+    def test_record_satisfaction_ok_does_not_regenerate(self):
+        agent = FakeAgent()
+        mid = self.seed_memory()
+        result = self.pipeline(agent=agent).record_satisfaction(mid, True)
+        self.assertEqual(result, {"ok": True, "regenerated": False, "memory_id": mid})
+        self.assertEqual(agent.regenerate_calls, [])
+        self.assertEqual(self.store.get_memory(mid)["satisfaction"], 1)
+
+    def test_record_satisfaction_bad_regenerates_and_saves_action(self):
+        agent = FakeAgent(result={"reply_text": "换一个", "action": wave_spec(), "memory_id": None,
+                                  "index_path": None, "summary": "重生成"})
+        mid = self.seed_memory()
+        result = self.pipeline(agent=agent).record_satisfaction(mid, False, feedback="太僵硬", user_text="挥手")
+        self.assertTrue(result["regenerated"])
+        self.assertEqual(result["action"], wave_spec())
+        self.assertEqual(self.store.get_memory(mid)["action"], wave_spec())
+        self.assertEqual(agent.regenerate_calls[0]["feedback"], "太僵硬")
+
+    def test_record_satisfaction_unknown_memory_returns_error(self):
+        agent = FakeAgent()
+        result = self.pipeline(agent=agent).record_satisfaction(999, True)
+        self.assertIn("error", result)
+        self.assertIn("error", self.pipeline(agent=agent).record_satisfaction("abc", True))
+        self.assertEqual(agent.regenerate_calls, [])
+
+    def test_maybe_run_idle_interval_boundaries(self):
+        agent = FakeAgent()
+        pipeline = self.pipeline(agent=agent)
+        self.assertIsNone(pipeline.stats()["last_idle_ts"])
+        self.assertIsNotNone(pipeline.maybe_run_idle(now=1000.0))  # 从未跑过 → 跑
+        self.assertIsNone(pipeline.maybe_run_idle(now=1005.0))  # 5s < 600s → 不跑
+        self.assertIsNotNone(pipeline.maybe_run_idle(now=1600.0))  # 600s >= 600s → 跑
+        self.assertEqual(len(agent.organize_calls), 2)
+        self.assertEqual(agent.organize_calls[0]["trigger"], "idle")
+        self.assertIsNotNone(pipeline.stats()["last_idle_ts"])
+
+    def test_maybe_run_idle_uses_clock_when_now_omitted(self):
+        values = iter([1000.0, 2000.0])
+        agent = FakeAgent()
+        pipeline = self.pipeline(agent=agent, clock=lambda: next(values))
+        pipeline.maybe_run_idle()
+        pipeline.maybe_run_idle()
+        self.assertEqual(len(agent.organize_calls), 2)  # 1000s >= 600s
+
+    def test_stats_fields(self):
+        agent = FakeAgent()
+        pipeline = self.pipeline(agent=agent)
+        pipeline.process("第一条")
+        pipeline.process("第二条")
+        stats = pipeline.stats()
+        self.assertEqual(stats["processed"], 2)
+        self.assertEqual(stats["hits"], 2)
+        self.assertIn("index_nodes", stats)
+        self.assertIn("memories", stats)
+        self.assertIn("agent_jobs", stats)
+        self.assertIsNone(stats["last_idle_ts"])
+
+
+class TestProtocol(unittest.TestCase):
+    def test_reply_package_type_registered(self):
+        self.assertEqual(TYPE_REPLY_PACKAGE, "reply.package")
+        self.assertIn(TYPE_REPLY_PACKAGE, ALL_TYPES)
+
+
+if __name__ == "__main__":
+    unittest.main()

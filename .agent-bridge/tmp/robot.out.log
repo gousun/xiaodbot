@@ -1,0 +1,17 @@
+[run_robot 03:17:51] step 1/5 配置就绪
+[run_robot 03:17:51] step 2/5 检查/启动 Laya 服务（首次冷加载模型约 69s）...
+[run_robot 03:17:53] Laya 服务已拉起（pid=38476），等待 health 就绪（最长 120s，冷加载约 69s）...
+[laya_service 2026-10-04T03:17:53.770] laya_service starting (pid=13352)
+[laya_service 2026-10-04T03:17:55.482] building laya Router (device=cuda)
+[laya_service 2026-10-04T03:17:55.488] preloading checkpoints ['english', 'multilingual'] (cold load ~69s)...
+[laya_service 2026-10-04T03:19:01.863] preloaded ['english', 'multilingual'] in 66.4s
+[laya_service 2026-10-04T03:19:01.863] shortlist embed_fn ready
+[laya_service 2026-10-04T03:19:02.209] warmup done in 346ms (model=english)
+[laya_service 2026-10-04T03:19:02.235] warmup done in 24ms (model=multilingual)
+[laya_service 2026-10-04T03:19:02.238] listening on http://127.0.0.1:7861 (device=cuda)
+[laya_service 2026-10-04T03:19:02.657] 127.0.0.1 - "GET /health HTTP/1.1" 200 -
+[run_robot 03:19:02]   Laya: Laya 就绪（pid=38476）
+[run_robot 03:19:02] step 3/5 装配处理管线（记忆库/路由/回复/agent）...
+[run_robot 03:19:02] step 4/5 Web UI: http://127.0.0.1:8099
+[run_robot 03:19:02] step 5/5 空闲整理调度器已启动（Ctrl+C 退出）
+[laya_service 2026-10-04T03:19:02.935] 127.0.0.1 - "GET /health HTTP/1.1" 200 -

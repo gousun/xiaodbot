@@ -20,6 +20,11 @@ Interfaces (all injected, nothing imported from adapter modules):
     Async generator yielding PCM chunks (s16le mono 16 kHz).  The session
     relays each chunk as it arrives: ``tts.start`` goes out with the first
     chunk, ``tts.end`` after the iterator finishes.
+* ``pipeline`` (optional, 0009): when set, ``pipeline.process(text)`` runs
+  first in a worker thread; its ``reply_text`` replaces the LLM stream (the
+  sentence-pipelined TTS below is reused unchanged) and its ``package`` goes
+  out as a ``reply.package`` text frame BEFORE ``tts.start`` (§8).  If the
+  pipeline raises, the session falls back to the injected ``llm``.
 """
 
 from __future__ import annotations
@@ -61,6 +66,7 @@ class DeviceSession:
         device_id: str = "",
         pcm_chunk: int = DEFAULT_PCM_CHUNK,
         on_event: Optional[EventFn] = None,
+        pipeline: Optional[Any] = None,  # 处理阶段（0009）；None = 行为与旧版完全一致
     ) -> None:
         self._send_text = send_text
         self._send_binary = send_binary
@@ -74,6 +80,7 @@ class DeviceSession:
         self._ready = False
         self._pipeline_lock = asyncio.Lock()
         self._on_event = on_event
+        self._pipeline = pipeline
 
     def _emit(self, name: str, data: Optional[dict] = None) -> None:
         if self._on_event is not None:
@@ -218,6 +225,40 @@ class DeviceSession:
         #  1) 每段切出时立即“预热”TTS（prime task），与上一段的实时发送并行，消除句间断流
         #  2) 发帧按绝对时刻调度（pcm_chunk 对应时长），配合 bridge 侧 Windows 1ms
         #     定时器精度，避免 sleep 漂移导致设备约 1s 播放队列欠载卡顿
+
+        # --- 处理阶段（可选，0009）：pipeline 优先，异常时回退注入 llm ---
+        pipeline_text: Optional[str] = None
+        if self._pipeline is not None:
+            try:
+                result = await asyncio.to_thread(self._pipeline.process, asr_text)
+            except Exception as exc:  # noqa: BLE001 - 降级到旧链路，不让设备哑掉
+                log.exception("pipeline failed; falling back to llm")
+                result = None
+            if result is not None:
+                pipeline_text = result.reply_text or ""
+                # 设计 §8：reply.package 在 tts.start 之前发出，payload 即 result.package
+                frame = {
+                    protocol.FIELD_TYPE: protocol.TYPE_REPLY_PACKAGE,
+                    protocol.FIELD_PROTO: protocol.PROTO_VERSION,
+                }
+                frame.update(dict(result.package or {}))
+                frame[protocol.FIELD_TYPE] = protocol.TYPE_REPLY_PACKAGE
+                await self._send_text(protocol.encode_message(frame))
+                self._emit(
+                    "reply_package",
+                    {"memory_id": getattr(result, "memory_id", None),
+                     "used_agent": getattr(result, "used_agent", False)},
+                )
+
+        async def reply_stream() -> AsyncIterator[str]:
+            """有 pipeline 时输出整段回复（仍走句切/TTS 流水线）；否则走注入 llm。"""
+            if pipeline_text is not None:
+                if pipeline_text:
+                    yield pipeline_text
+                return
+            async for delta in self._llm(asr_text):
+                yield delta
+
         sent_enders = ("。", "！", "？", "!", "?", "；", ";", "\n")
         comma_min_len = 10
         max_sent_chars = 40
@@ -328,7 +369,7 @@ class DeviceSession:
 
         sender_task = asyncio.create_task(sender())
         try:
-            async for delta in self._llm(asr_text):
+            async for delta in reply_stream():
                 if not delta:
                     continue
                 full_parts.append(delta)

@@ -1,0 +1,10 @@
+{
+  "zcodeEntry": "E:\\zcode\\resources\\glm\\zcode.cjs",
+  "zcodeExe": "E:\\zcode\\ZCode.exe",
+  "nodeExe": "node",
+  "home": "C:\\Users\\gousun\\.zcode",
+  "builtinProvider": "C:\\Users\\gousun\\.zcode\\v2\\runtime\\provider\\windows-x86_64\\3.14.0\\endpoint-78d7c3bef4024722642626fe3669a799\\zcode-builtin.json",
+  "personalProvider": "C:\\Users\\gousun\\.zcode\\v2\\provider_config.json",
+  "projectCwd": "E:\\PROJECTS\\spheribot",
+  "expectedCliVersion": "0.16.9"
+}

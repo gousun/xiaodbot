@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小 S — 瓦力机器人控制台</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="status-bar">
+  <span class="brand">小 S 控制台</span>
+  <span class="status-item"><span id="laya-dot" class="dot offline"></span><span id="laya-label">Laya 离线</span></span>
+  <span class="status-item" id="mem-count">记忆 0 条</span>
+  <span class="status-item" id="current-action">动作：无</span>
+  <label class="status-item voice-toggle"><input type="checkbox" id="voice-on" checked> 语音朗读</label>
+</header>
+
+<main>
+  <section id="stage">
+    <!-- 脸：240×240 正圆（设计 §9.1 硬约束），元素全部 clip 在圆内，安全区内缩 8px -->
+    <div id="face-wrap">
+      <svg id="face-svg" viewBox="0 0 240 240" width="240" height="240" role="img" aria-label="机器人脸 240x240">
+        <defs>
+          <clipPath id="face-clip"><circle cx="120" cy="120" r="120"/></clipPath>
+        </defs>
+        <circle cx="120" cy="120" r="118" fill="#0e1319" stroke="#2b3542" stroke-width="4"/>
+        <g id="face" clip-path="url(#face-clip)" data-emotion="idle">
+          <circle cx="120" cy="120" r="112" fill="#0e1319"/>
+          <g id="eyes">
+            <g class="eye" transform="translate(78,104)">
+              <ellipse class="eyeball" rx="13" ry="19" fill="#7ee0ff"/>
+              <ellipse class="pupil" rx="5" ry="7" fill="#0e1319"/>
+            </g>
+            <g class="eye" transform="translate(162,104)">
+              <ellipse class="eyeball" rx="13" ry="19" fill="#7ee0ff"/>
+              <ellipse class="pupil" rx="5" ry="7" fill="#0e1319"/>
+            </g>
+          </g>
+          <ellipse id="blush-l" cx="64" cy="146" rx="15" ry="7" fill="#ff7d9c" opacity="0"/>
+          <ellipse id="blush-r" cx="176" cy="146" rx="15" ry="7" fill="#ff7d9c" opacity="0"/>
+          <path id="mouth" d="M98 160 Q120 174 142 160" stroke="#7ee0ff" stroke-width="6" fill="none" stroke-linecap="round"/>
+          <ellipse id="mouth-open" cx="120" cy="164" rx="12" ry="0" fill="#0e1319" stroke="#7ee0ff" stroke-width="4"/>
+          <text id="thinking-dots" x="120" y="170" text-anchor="middle" fill="#7ee0ff" font-size="28" opacity="0">···</text>
+        </g>
+      </svg>
+    </div>
+
+    <!-- 身体：瓦力式履带 + 5 关节（left/right_arm_abduct + left/right_arm_lift + head_lift） -->
+    <svg id="body-svg" viewBox="0 0 240 210" width="240" height="210" role="img" aria-label="机器人身体">
+      <g id="body">
+        <g id="left-arm-abduct">
+          <circle cx="39" cy="52" r="12" fill="#55647a"/>
+          <g id="left-arm-lift">
+            <rect x="30" y="52" width="18" height="34" rx="9" fill="#3c4859"/>
+            <circle cx="39" cy="86" r="7" fill="#55647a"/>
+            <rect x="30" y="86" width="18" height="38" rx="9" fill="#334052"/>
+            <circle cx="39" cy="124" r="9" fill="#55647a"/>
+          </g>
+        </g>
+        <g id="right-arm-abduct">
+          <circle cx="201" cy="52" r="12" fill="#55647a"/>
+          <g id="right-arm-lift">
+            <rect x="192" y="52" width="18" height="34" rx="9" fill="#3c4859"/>
+            <circle cx="201" cy="86" r="7" fill="#55647a"/>
+            <rect x="192" y="86" width="18" height="38" rx="9" fill="#334052"/>
+            <circle cx="201" cy="124" r="9" fill="#55647a"/>
+          </g>
+        </g>
+        <rect id="neck" x="104" y="8" width="32" height="22" rx="6" fill="#2b3542"/>
+        <rect id="torso" x="52" y="24" width="136" height="120" rx="18" fill="#46536a"/>
+        <rect x="70" y="44" width="100" height="34" rx="8" fill="#182029"/>
+        <circle id="chest-light" cx="120" cy="61" r="8" fill="#7ee0ff"/>
+        <g id="track-left">
+          <rect x="16" y="34" width="46" height="152" rx="23" fill="#1c222b"/>
+          <g id="track-left-ribs"></g>
+        </g>
+        <g id="track-right">
+          <rect x="178" y="34" width="46" height="152" rx="23" fill="#1c222b"/>
+          <g id="track-right-ribs"></g>
+        </g>
+      </g>
+    </svg>
+
+    <div id="action-hud" hidden>
+      <span id="action-name"></span>
+      <div id="progress"><div id="progress-fill"></div></div>
+    </div>
+  </section>
+
+  <section id="chat-panel">
+    <h2>对话</h2>
+    <div id="history"></div>
+    <div id="satisfaction-row" hidden>
+      <span>这个动作满意吗？</span>
+      <button id="sat-ok" type="button">满意</button>
+      <button id="sat-bad" type="button">不满意</button>
+      <div id="feedback-row" hidden>
+        <input id="feedback-input" type="text" placeholder="不满意的原因（可留空）">
+        <button id="feedback-send" type="button">提交</button>
+      </div>
+    </div>
+    <div id="route-viz" hidden>
+      <h3>路由过程</h3>
+      <div id="route-lines"></div>
+    </div>
+    <form id="input-form" autocomplete="off">
+      <input id="text-input" type="text" placeholder="跟小 S 说点什么，回车发送" maxlength="200">
+      <button type="submit">发送</button>
+    </form>
+  </section>
+
+  <aside id="side-panel">
+    <div id="memory-panel">
+      <h2>记忆库</h2>
+      <form id="search-form" autocomplete="off">
+        <input id="search-input" type="text" placeholder="搜索记忆（标题/关键词/备注）">
+        <button type="submit">搜索</button>
+      </form>
+      <div id="memory-results"></div>
+      <div id="memory-tree"></div>
+    </div>
+    <div id="agent-panel">
+      <h2>Agent</h2>
+      <button id="organize-btn" type="button">手动整理记忆</button>
+      <div id="organize-result"></div>
+      <h3>最近任务</h3>
+      <div id="agent-jobs"></div>
+    </div>
+  </aside>
+</main>
+
+<div id="error-line" hidden></div>
+<script src="robot.js"></script>
+</body>
+</html>

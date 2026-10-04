@@ -1,0 +1,17 @@
+{
+  "label": "0010-ui",
+  "cwd": "E:\\PROJECTS\\spheribot",
+  "mode": "edit",
+  "resume": "sess_f3b16b62-c28e-48f7-94c7-cabc6578f154",
+  "fresh": false,
+  "cont": false,
+  "cliVersion": "0.16.9",
+  "promptChars": 196,
+  "exitCode": 0,
+  "timedOut": false,
+  "durationMs": 1071329,
+  "startedAt": "2026-10-03T18:38:53.909Z",
+  "sessionId": "sess_f3b16b62-c28e-48f7-94c7-cabc6578f154",
+  "stdout": "{\n  \"sessionId\": \"sess_f3b16b62-c28e-48f7-94c7-cabc6578f154\",\n  \"traceId\": \"686794b5-c26a-4bc4-a132-6899be39811f\",\n  \"turnId\": \"turn_f4729b40-9207-417e-a648-956f54f9a471\",\n  \"response\": \"已完成\",\n  \"usage\": {\n    \"source\": \"provider\",\n    \"modelRequestCount\": 21,\n    \"inputTokens\": 5720506,\n    \"outputTokens\": 43026,\n    \"totalTokens\": 5763532,\n    \"cacheReadTokens\": 5671808,\n    \"cacheWriteTokens\": 0,\n    \"reasoningTokens\": 21225,\n    \"webFetchRequests\": 0,\n    \"webSearchRequests\": 0\n  },\n  \"eventCount\": 23522,\n  \"projection\": {\n    \"status\": \"idle\",\n    \"turnCount\": 1,\n    \"totalTokenCount\": 5763532,\n    \"contextUsed\": 288584,\n    \"contextWindow\": 200000\n  }\n}\n",
+  "stderr": "ZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in missing\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\n"
+}

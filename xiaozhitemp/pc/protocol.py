@@ -23,6 +23,7 @@ TYPE_LLM_DONE = "llm.done"
 TYPE_TTS_START = "tts.start"
 TYPE_TTS_END = "tts.end"
 TYPE_ERROR = "error"
+TYPE_REPLY_PACKAGE = "reply.package"
 
 ALL_TYPES = frozenset(
     {
@@ -36,6 +37,7 @@ ALL_TYPES = frozenset(
         TYPE_TTS_START,
         TYPE_TTS_END,
         TYPE_ERROR,
+        TYPE_REPLY_PACKAGE,
     }
 )
 

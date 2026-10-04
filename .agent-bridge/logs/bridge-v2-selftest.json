@@ -1,0 +1,17 @@
+{
+  "label": "bridge-v2-selftest",
+  "cwd": "E:\\PROJECTS\\spheribot",
+  "mode": "yolo",
+  "resume": null,
+  "fresh": true,
+  "cont": false,
+  "cliVersion": "0.16.9",
+  "promptChars": 32,
+  "exitCode": 0,
+  "timedOut": false,
+  "durationMs": 9304,
+  "startedAt": "2026-10-03T15:04:54.657Z",
+  "sessionId": "sess_d9e395d5-18e3-4144-8264-a1abd62785e8",
+  "stdout": "{\n  \"sessionId\": \"sess_d9e395d5-18e3-4144-8264-a1abd62785e8\",\n  \"traceId\": \"babfbc22-15a0-4b26-9872-a54026561663\",\n  \"turnId\": \"turn_b783fe98-2de7-4d76-8a6d-f604ad3ec33e\",\n  \"response\": \"BRIDGE-V2-OK\",\n  \"usage\": {\n    \"source\": \"provider\",\n    \"modelRequestCount\": 1,\n    \"inputTokens\": 37543,\n    \"outputTokens\": 24,\n    \"totalTokens\": 37567,\n    \"cacheReadTokens\": 3520,\n    \"cacheWriteTokens\": 0,\n    \"reasoningTokens\": 16,\n    \"webFetchRequests\": 0,\n    \"webSearchRequests\": 0\n  },\n  \"eventCount\": 33,\n  \"projection\": {\n    \"status\": \"idle\",\n    \"turnCount\": 1,\n    \"totalTokenCount\": 37567,\n    \"contextUsed\": 37567,\n    \"contextWindow\": 200000\n  }\n}\n",
+  "stderr": "ZCode Built-in skipped (not-due)\n"
+}

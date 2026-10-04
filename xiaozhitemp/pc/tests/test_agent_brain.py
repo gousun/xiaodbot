@@ -1,0 +1,404 @@
+"""Tests for agent_brain (tool-calling agent over the memory store).
+
+No network: the LLM is a scripted ``FakeAgentClient`` (or a recording
+factory capturing constructor kwargs); the store is a real ``MemoryStore``
+inside a TemporaryDirectory so tool calls can be asserted against the DB.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime
+
+from action_model import validate_action
+from agent_brain import (
+    AGENT_TOOLS,
+    AgentBrain,
+    AgentLLMError,
+    should_run_idle,
+)
+from memory_store import MemoryStore
+
+
+def tool_call(call_id: str, name: str, **args) -> dict:
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
+    }
+
+
+def assistant(content: str | None = None, tool_calls: list | None = None) -> dict:
+    return {"role": "assistant", "content": content, "tool_calls": tool_calls or []}
+
+
+class FakeAgentClient:
+    """Scripted stand-in for AgentLLMClient.complete (no network)."""
+
+    def __init__(self, script: list | None = None, error: Exception | None = None) -> None:
+        self.script = list(script or [])
+        self.error = error
+        self.calls: list[list[dict]] = []
+
+    def complete(self, messages: list[dict], tools=None) -> dict:
+        self.calls.append([dict(m) for m in messages])
+        if self.error is not None:
+            raise self.error
+        if not self.script:
+            return assistant("")
+        item = self.script.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class RecordingFactory:
+    """client_factory stand-in recording the AgentLLMClient constructor kwargs."""
+
+    def __init__(self, **kwargs) -> None:
+        self.kwargs = kwargs
+
+    def complete(self, messages: list[dict], tools=None) -> dict:
+        return assistant("ok")
+
+
+def tool_messages(messages: list[dict]) -> list[dict]:
+    return [m for m in messages if m["role"] == "tool"]
+
+
+class AgentTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.store = MemoryStore(os.path.join(self._tmp.name, "memory.db"))
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self._tmp.cleanup()
+
+    def brain(self, script=None, error=None, **kwargs) -> tuple[AgentBrain, FakeAgentClient]:
+        fake = FakeAgentClient(script=script, error=error)
+        brain = AgentBrain(self.store, client=fake, **kwargs)
+        return brain, fake
+
+
+class TestTools(AgentTestCase):
+    def test_unknown_tool_returns_error(self):
+        brain, fake = self.brain(
+            script=[assistant(None, [tool_call("c1", "nonexistent_tool")]), assistant("抱歉，我不会这个")]
+        )
+        result = brain.run("你好")
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn("unknown tool: nonexistent_tool", content)
+        self.assertEqual(result["reply_text"], "抱歉，我不会这个")
+        self.assertEqual(result["steps"], 2)
+
+    def test_list_index_tree_tool(self):
+        self.store.create_index("greeting", "greeting", "打招呼类")
+        brain, fake = self.brain(script=[assistant(None, [tool_call("c1", "list_index_tree")]), assistant("看过了")])
+        brain.run("看看索引")
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn('"memory_count"', content)
+        self.assertIn("greeting", content)
+
+    def test_search_memory_tool(self):
+        self.store.create_index("greeting", "greeting", "打招呼类")
+        self.store.create_memory("greeting", "问好", reply_text="你好呀")
+        brain, fake = self.brain(script=[assistant(None, [tool_call("c1", "search_memory", query="问好")]), assistant("找到了")])
+        brain.run("搜一下")
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn('"title":"问好"', content)
+
+    def test_create_index_node_creates_ancestors_and_node(self):
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "create_index_node", path="motion/dance", label="dance", description="跳舞相关")]),
+                assistant("好", [tool_call("c2", "finish", summary="建好了")]),
+            ]
+        )
+        result = brain.run("我想跳舞")
+        self.assertIsNotNone(self.store.get_index("motion"))  # 父层自动补建
+        node = self.store.get_index("motion/dance")
+        self.assertEqual(node["label"], "dance")
+        self.assertEqual(node["description"], "跳舞相关")
+        self.assertEqual(result["index_path"], "motion/dance")
+        self.assertIn({"op": "create_index_node", "target": "motion/dance"}, result["changes"])
+
+    def test_create_memory_writes_store(self):
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "create_index_node", path="greeting/wave", label="wave", description="挥手打招呼")]),
+                assistant(None, [tool_call("c2", "create_memory", index_path="greeting/wave", title="挥手问好", reply_text="你好呀，我是小 S")]),
+                assistant("你好呀！", [tool_call("c3", "finish", summary="新建了挥手记忆")]),
+            ]
+        )
+        result = brain.run("挥手跟我说你好")
+        memories = self.store.find_memories("greeting/wave")
+        self.assertEqual(len(memories), 1)
+        self.assertEqual(result["memory_id"], memories[0]["id"])
+        self.assertIsNone(result["action"])
+        self.assertEqual(result["reply_text"], "你好呀！")
+
+    def test_update_memory_applies(self):
+        self.store.create_index("greeting", "greeting", "打招呼类")
+        mid = self.store.create_memory("greeting", "问好", reply_text="你好呀")
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "update_memory", memory_id=mid, notes="喜欢被叫小S")]),
+                assistant("好", [tool_call("c2", "finish", summary="补了备注")]),
+            ]
+        )
+        brain.run("记一下")
+        self.assertEqual(self.store.get_memory(mid)["notes"], "喜欢被叫小S")
+
+    def test_delete_memory_applies(self):
+        self.store.create_index("greeting", "greeting", "打招呼类")
+        mid = self.store.create_memory("greeting", "问好", reply_text="你好呀")
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "delete_memory", memory_id=mid)]),
+                assistant("删了", [tool_call("c2", "finish", summary="删除一条")]),
+            ]
+        )
+        result = brain.run("删掉")
+        self.assertEqual(self.store.find_memories("greeting"), [])
+        self.assertIn({"op": "delete_memory", "target": f"memory:{mid}"}, result["changes"])
+
+    def test_update_index_node_applies(self):
+        self.store.create_index("greeting", "greeting", "旧描述")
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "update_index_node", path="greeting", description="打招呼类的描述")]),
+                assistant("好", [tool_call("c2", "finish", summary="补了描述")]),
+            ]
+        )
+        brain.run("补描述")
+        self.assertEqual(self.store.get_index("greeting")["description"], "打招呼类的描述")
+
+    def test_tool_exception_becomes_error_string(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "create_memory", index_path="nope/none", title="x")]),
+                assistant("索引不存在，我先不建了"),
+            ]
+        )
+        result = brain.run("记一下")
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn('"error"', content)
+        self.assertIn("ValueError", content)
+        self.assertEqual(result["reply_text"], "索引不存在，我先不建了")
+
+
+class TestBuildAction(AgentTestCase):
+    def test_build_action_with_builtin(self):
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "build_action", description="挥手打招呼", name_hint="wave")]),
+                assistant("好", [tool_call("c2", "finish", summary="动作生成")]),
+            ]
+        )
+        result = brain.run("挥手")
+        self.assertIsNotNone(result["action"])
+        self.assertEqual(result["action"]["name"], "wave")
+        self.assertEqual(result["action"]["label"], "挥手打招呼")
+        self.assertEqual(validate_action(result["action"]), [])
+
+    def test_build_action_picks_builtin_by_description(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "build_action", description="前进")]),
+                assistant("好", [tool_call("c2", "finish", summary="ok")]),
+            ]
+        )
+        result = brain.run("往前开")
+        self.assertEqual(result["action"]["name"], "forward")
+        content = tool_messages(fake.calls[1])[0]["content"]  # round 2 sees round 1's tool result
+        self.assertIn('"ok":true', content)
+
+    def test_build_action_invalid_spec_returns_errors_then_retry_succeeds(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "build_action", description="跳舞", spec={"name": "dance", "duration_ms": 0, "keyframes": []})]),
+                assistant(None, [tool_call("c2", "build_action", description="跳舞", name_hint="nod")]),
+                assistant("好", [tool_call("c3", "finish", summary="重试成功")]),
+            ]
+        )
+        result = brain.run("跳舞")
+        first_error = tool_messages(fake.calls[1])[0]["content"]
+        self.assertIn('"validation_errors"', first_error)
+        self.assertIn("duration_ms", first_error)
+        self.assertEqual(result["action"]["name"], "nod")
+        self.assertEqual(validate_action(result["action"]), [])
+
+
+class TestRunLoop(AgentTestCase):
+    def test_finish_ends_loop(self):
+        brain, fake = self.brain(
+            script=[assistant("你好呀，我记住啦", [tool_call("c1", "finish", summary="已记住挥手")])]
+        )
+        result = brain.run("挥手")
+        self.assertEqual(result["steps"], 1)
+        self.assertFalse(result["steps_exhausted"])
+        self.assertEqual(result["reply_text"], "你好呀，我记住啦")
+        self.assertEqual(result["summary"], "已记住挥手")
+        self.assertEqual(len(fake.calls), 1)  # finish 后不再调用模型
+
+    def test_content_only_ending(self):
+        brain, _ = self.brain(script=[assistant("这个我还不会")])
+        result = brain.run("讲个笑话")
+        self.assertEqual(result["reply_text"], "这个我还不会")
+        self.assertEqual(result["summary"], "这个我还不会")
+        self.assertIsNone(result["action"])
+        self.assertFalse(result["steps_exhausted"])
+
+    def test_max_steps_exhausted(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "create_index_node", path="a", label="a", description="A")]),
+                assistant(None, [tool_call("c2", "update_index_node", path="a", description="A2")]),
+            ],
+            max_steps=2,
+        )
+        result = brain.run("折腾")
+        self.assertTrue(result["steps_exhausted"])
+        self.assertEqual(result["steps"], 2)
+        self.assertEqual(len(fake.calls), 2)
+        self.assertIn("最大步数", result["summary"])
+
+    def test_message_protocol_order(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "create_index_node", path="a", label="a", description="A")]),
+                assistant("done", [tool_call("c2", "finish", summary="ok")]),
+            ]
+        )
+        brain.run("你好")
+        self.assertEqual(len(fake.calls), 2)
+        for call_messages in fake.calls:
+            self.assertEqual(call_messages[0]["role"], "system")
+            self.assertEqual(call_messages[1]["role"], "user")
+        final = fake.calls[-1]
+        for i, message in enumerate(final):
+            if message["role"] == "assistant" and message.get("tool_calls"):
+                following = final[i + 1 : i + 1 + len(message["tool_calls"])]
+                self.assertEqual(len(following), len(message["tool_calls"]))
+                for call, tool_msg in zip(message["tool_calls"], following):
+                    self.assertEqual(tool_msg["role"], "tool")
+                    self.assertEqual(tool_msg["tool_call_id"], call["id"])
+        self.assertIn("工具返回", final[0]["content"])
+
+
+class TestEntryPoints(AgentTestCase):
+    def test_handle_miss_creates_memory_end_to_end(self):
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "create_index_node", path="greeting/wave", label="wave", description="挥手打招呼")]),
+                assistant(None, [tool_call("c2", "create_memory", index_path="greeting/wave", title="挥手问好", reply_text="你好呀")]),
+                assistant("你好呀，很高兴见到你", [tool_call("c3", "finish", summary="新建挥手记忆")]),
+            ]
+        )
+        result = brain.handle_miss("挥手跟我说你好")
+        self.assertEqual(result["index_path"], "greeting/wave")
+        self.assertIsNotNone(result["memory_id"])
+        self.assertEqual(self.store.find_memories("greeting/wave")[0]["title"], "挥手问好")
+        self.assertEqual(result["reply_text"], "你好呀，很高兴见到你")
+        self.assertEqual(self.store.recent_agent_jobs()[0]["trigger"], "miss")
+
+    def test_organize_changes_and_store_mutations(self):
+        self.store.create_index("greeting", "greeting", "打招呼类")
+        self.store.create_index("greeting/hello", "hello", "")  # 空 description
+        kept = self.store.create_memory("greeting/hello", "问好", reply_text="你好呀")
+        duplicate = self.store.create_memory("greeting/hello", "问好", reply_text="你好呀")
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "search_memory", query="问好")]),
+                assistant(None, [tool_call("c2", "update_memory", memory_id=duplicate, title="问好（重复待合并）")]),
+                assistant(None, [tool_call("c3", "update_index_node", path="greeting/hello", description="说你好")]),
+                assistant("整理好了", [tool_call("c4", "finish", summary="改名 1 条、补 1 条描述")]),
+            ]
+        )
+        result = brain.organize(trigger="manual")
+        ops = {change["op"] for change in result["changes"]}
+        self.assertIn("update_memory", ops)
+        self.assertIn("update_index_node", ops)
+        self.assertEqual(self.store.get_memory(duplicate)["title"], "问好（重复待合并）")
+        self.assertEqual(self.store.get_memory(kept)["title"], "问好")
+        self.assertEqual(self.store.get_index("greeting/hello")["description"], "说你好")
+        self.assertEqual(result["summary"], "改名 1 条、补 1 条描述")
+        self.assertEqual(self.store.recent_agent_jobs()[0]["trigger"], "manual")
+
+    def test_regenerate_prompt_contains_previous_action_and_feedback(self):
+        previous_action = {
+            "name": "wave",
+            "duration_ms": 800,
+            "keyframes": [{"t": 0, "joints": {"head_lift": 90}}],
+        }
+        brain, fake = self.brain(
+            script=[assistant("换成点头啦", [tool_call("c1", "finish", summary="换成点头")])]
+        )
+        result = brain.regenerate("还是挥手吧", previous_action, feedback="动作太僵硬")
+        user_content = fake.calls[-1][1]["content"]  # system 之后第一条 user
+        self.assertIn('"name": "wave"', user_content)
+        self.assertIn("动作太僵硬", user_content)
+        self.assertIn("不一样", user_content)
+        self.assertEqual(result["reply_text"], "换成点头啦")
+        self.assertEqual(result["summary"], "换成点头")
+
+
+class TestJobs(AgentTestCase):
+    def test_agent_job_written_on_success(self):
+        brain, _ = self.brain(script=[assistant("完成", [tool_call("c1", "finish", summary="一切顺利")])])
+        result = brain.run("你好", trigger="manual")
+        jobs = self.store.recent_agent_jobs()
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]["id"], result["job_id"])
+        self.assertEqual(jobs[0]["status"], "done")
+        self.assertEqual(jobs[0]["summary"], "一切顺利")
+        self.assertIn("finish", jobs[0]["transcript"])
+
+    def test_agent_job_failed_on_llm_error(self):
+        brain, _ = self.brain(error=AgentLLMError("api down"))
+        with self.assertRaises(AgentLLMError):
+            brain.handle_miss("你好")
+        jobs = self.store.recent_agent_jobs()
+        self.assertEqual(jobs[0]["status"], "failed")
+        self.assertIn("AgentLLMError: api down", jobs[0]["summary"])
+
+
+class TestClientConstruction(AgentTestCase):
+    def test_client_factory_receives_thinking_enabled(self):
+        factory = RecordingFactory
+        brain = AgentBrain(self.store, client_factory=factory, config={"agent": {"model": "test-model"}})
+        result = brain.handle_miss("你好")
+        self.assertEqual(result["reply_text"], "ok")
+        kwargs = brain._client.kwargs
+        self.assertEqual(kwargs["thinking"], "enabled")
+        self.assertEqual(kwargs["model"], "test-model")
+
+    def test_tool_schema_names(self):
+        self.assertEqual(
+            {tool["function"]["name"] for tool in AGENT_TOOLS},
+            {
+                "list_index_tree", "search_memory", "get_index_node", "create_index_node",
+                "update_index_node", "create_memory", "update_memory", "delete_memory",
+                "build_action", "finish",
+            },
+        )
+
+
+class TestShouldRunIdle(unittest.TestCase):
+    def test_boundaries(self):
+        self.assertTrue(should_run_idle(None, None, 600))  # 从未跑过 → 跑
+        self.assertTrue(should_run_idle("垃圾时间戳", "2026-01-01T12:00:00", 600))
+        self.assertTrue(should_run_idle("2026-01-01T12:00:00", "2026-01-01T12:00:00", 0))
+        self.assertFalse(should_run_idle("2026-01-01T12:00:00", "2026-01-01T12:09:59", 600))
+        self.assertTrue(should_run_idle("2026-01-01T12:00:00", "2026-01-01T12:10:00", 600))
+        self.assertTrue(
+            should_run_idle(datetime(2026, 1, 1, 12, 0, 0), datetime(2026, 1, 1, 12, 30, 0), 600)
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

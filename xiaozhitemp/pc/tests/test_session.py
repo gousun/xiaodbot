@@ -14,7 +14,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import protocol  # noqa: E402
 from session import DeviceSession  # noqa: E402
 
-logging.disable(logging.CRITICAL)  # error-path tests log on purpose
+def setUpModule() -> None:
+    # error-path tests log on purpose; silence only while THIS module runs.
+    # 原来这里是模块级 logging.disable(CRITICAL) 且从不恢复——discover 会先 import
+    # 所有测试模块，于是整个测试套件的日志被全局关掉，导致其它模块的
+    # assertLogs 断言全部失败（0007 就是这么被误伤的）。
+    logging.disable(logging.CRITICAL)
+
+
+def tearDownModule() -> None:
+    logging.disable(logging.NOTSET)
 
 # --- fixture data (independent of production implementation) -------------
 HELLO = (

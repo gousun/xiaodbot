@@ -33,5 +33,14 @@
     "compute_type": null,
     "beam_size": 1,
     "vad_filter": true
+  },
+  "ui": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    "open_browser": true
+  },
+  "robot": {
+    "laya_python": "F:\\laya\\.venv\\Scripts\\python.exe",
+    "idle_tick_sec": 30
   }
 }

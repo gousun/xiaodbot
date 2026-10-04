@@ -1,0 +1,13 @@
+{
+  "label": "continuity-1",
+  "cwd": "E:\\PROJECTS\\spheribot",
+  "mode": "yolo",
+  "resume": null,
+  "cont": false,
+  "promptChars": 88,
+  "exitCode": 0,
+  "durationMs": 9956,
+  "startedAt": "2026-10-03T14:34:09.384Z",
+  "stdout": "{\n  \"sessionId\": \"sess_733f6bd9-6198-445e-acc8-58f39147c692\",\n  \"traceId\": \"50c81711-94ed-45a3-94a5-90a078c893ff\",\n  \"turnId\": \"turn_cb49b8d4-ebc3-4c5f-8091-0849da2d6c15\",\n  \"response\": \"ACK-1\",\n  \"usage\": {\n    \"source\": \"provider\",\n    \"modelRequestCount\": 1,\n    \"inputTokens\": 37555,\n    \"outputTokens\": 58,\n    \"totalTokens\": 37613,\n    \"cacheReadTokens\": 37504,\n    \"cacheWriteTokens\": 0,\n    \"reasoningTokens\": 53,\n    \"webFetchRequests\": 0,\n    \"webSearchRequests\": 0\n  },\n  \"eventCount\": 67,\n  \"projection\": {\n    \"status\": \"idle\",\n    \"turnCount\": 1,\n    \"totalTokenCount\": 37613,\n    \"contextUsed\": 37613,\n    \"contextWindow\": 200000\n  }\n}\n",
+  "stderr": "ZCode Built-in skipped (not-due)\n"
+}

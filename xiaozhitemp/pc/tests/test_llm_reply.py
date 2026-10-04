@@ -1,0 +1,349 @@
+"""Tests for llm_reply (memory-context prompt building + plain-LLM replies).
+
+No network anywhere: the LLM client is replaced by an async-generator fake
+(or a recording factory that captures the CloudLLM constructor kwargs), and
+``load_reply_config`` runs against config files inside a TemporaryDirectory.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+
+from llm_cloud import LlmError
+from llm_reply import (
+    DEFAULT_BASE_URL,
+    DEFAULT_FALLBACK,
+    DEFAULT_MODEL,
+    DEFAULT_TEMPERATURE,
+    DEFAULT_TIMEOUT,
+    ReplyGenerator,
+    build_memory_context,
+    build_messages,
+    clean_reply,
+    load_reply_config,
+)
+
+
+class FakeStreamClient:
+    """Stand-in for CloudLLM: async-generator stream_chat, no network."""
+
+    def __init__(self, chunks: list | None = None, error: Exception | None = None) -> None:
+        self.chunks = list(chunks or [])
+        self.error = error
+        self.received: list[str] = []
+
+    async def stream_chat(self, user_text: str):
+        self.received.append(user_text)
+        if self.error is not None:
+            raise self.error
+        for chunk in self.chunks:
+            yield chunk
+
+
+class RecordingFactory:
+    """client_factory stand-in that records the constructor kwargs."""
+
+    def __init__(self, **kwargs) -> None:
+        self.kwargs = kwargs
+
+    async def stream_chat(self, user_text: str):
+        yield "好的"
+
+
+# --- build_memory_context --------------------------------------------------
+
+class TestBuildMemoryContext(unittest.TestCase):
+    def test_full_memory_context(self):
+        memory = {
+            "title": "打招呼",
+            "keywords": "你好, 嗨",
+            "reply_text": "你好呀，我是小 S",
+            "notes": "用户喜欢被叫“小 S”",
+            "action": {"name": "wave", "label": "挥手打招呼"},
+            "satisfaction": 1,
+        }
+        self.assertEqual(
+            build_memory_context(memory),
+            "【记忆块】标题：打招呼\n"
+            "关键词：你好, 嗨\n"
+            "上次回复：你好呀，我是小 S\n"
+            "备注：用户喜欢被叫“小 S”\n"
+            "动作：wave（挥手打招呼）\n"
+            "满意度：满意",
+        )
+
+    def test_missing_fields_are_skipped(self):
+        self.assertEqual(build_memory_context({"title": "打招呼"}), "【记忆块】标题：打招呼")
+
+    def test_empty_memory_gives_bare_header(self):
+        self.assertEqual(build_memory_context({}), "【记忆块】")
+
+    def test_action_none_omits_line(self):
+        context = build_memory_context({"title": "t", "action": None})
+        self.assertNotIn("动作", context)
+
+    def test_action_variants(self):
+        self.assertEqual(
+            build_memory_context({"title": "t", "action": {"name": "wave"}}).splitlines()[-1],
+            "动作：wave",
+        )
+        self.assertEqual(
+            build_memory_context({"title": "t", "action": {"label": "挥手"}}).splitlines()[-1],
+            "动作：挥手",
+        )
+        self.assertNotIn("动作", build_memory_context({"title": "t", "action": {}}))
+
+    def test_satisfaction_variants(self):
+        self.assertNotIn("满意度", build_memory_context({"title": "t", "satisfaction": None}))
+        self.assertIn("满意度：不满意", build_memory_context({"title": "t", "satisfaction": 0}))
+        self.assertIn("满意度：满意", build_memory_context({"title": "t", "satisfaction": True}))
+        self.assertNotIn("满意度", build_memory_context({"title": "t", "satisfaction": "奇怪"}))
+
+    def test_keywords_accept_list_and_filter_empties(self):
+        context = build_memory_context({"title": "t", "keywords": ["你好", "", 2, "嗨"]})
+        self.assertEqual(context.splitlines()[-1], "关键词：你好, 嗨")
+
+    def test_non_mapping_and_odd_values_never_raise(self):
+        self.assertEqual(build_memory_context(None), "【记忆块】")
+        self.assertEqual(build_memory_context("junk"), "【记忆块】")
+        self.assertEqual(build_memory_context(42), "【记忆块】")
+        context = build_memory_context({"title": 123, "keywords": ["a", 2], "notes": []})
+        self.assertTrue(context.startswith("【记忆块】"))
+
+
+# --- build_messages ----------------------------------------------------------
+
+class TestBuildMessages(unittest.TestCase):
+    def test_structure_system_then_user(self):
+        messages = build_messages("你好", {"title": "打招呼", "reply_text": "你好呀"})
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertEqual(messages[-1]["role"], "user")
+        self.assertIn("50 字以内", messages[0]["content"])
+        self.assertIn("记忆块", messages[0]["content"])
+        self.assertIn("编造", messages[0]["content"])
+        self.assertIn("【记忆块】标题：打招呼", messages[-1]["content"])
+        self.assertIn("用户说：你好", messages[-1]["content"])
+
+    def test_history_order_is_preserved(self):
+        history = [
+            {"role": "user", "content": "你好"},
+            {"role": "assistant", "content": "嗨"},
+        ]
+        messages = build_messages("再来一次", None, history=history)
+        self.assertEqual(
+            [m["role"] for m in messages],
+            ["system", "user", "assistant", "user"],
+        )
+        self.assertEqual(messages[1]["content"], "你好")
+        self.assertEqual(messages[2]["content"], "嗨")
+
+    def test_memory_none_says_no_memory(self):
+        messages = build_messages("今天天气怎么样", None)
+        self.assertIn("没有相关记忆", messages[-1]["content"])
+        self.assertIn("用户说：今天天气怎么样", messages[-1]["content"])
+
+    def test_invalid_history_entries_are_skipped(self):
+        history = [
+            {"content": "no role"},
+            {"role": "tool", "content": "not allowed"},
+            {"role": "user", "content": "   "},
+            "junk",
+        ]
+        messages = build_messages("你好", None, history=history)
+        self.assertEqual([m["role"] for m in messages], ["system", "user"])
+
+
+# --- clean_reply -------------------------------------------------------------
+
+class TestCleanReply(unittest.TestCase):
+    def test_strips_whitespace_and_collapses_newlines(self):
+        self.assertEqual(clean_reply("  你好 \n\n\n"), "你好")
+        self.assertEqual(clean_reply("你好\n\n\n世界"), "你好\n世界")
+        self.assertEqual(clean_reply("你好\r\n世界"), "你好\n世界")
+
+    def test_strips_paired_quotes(self):
+        self.assertEqual(clean_reply('"你好"'), "你好")
+        self.assertEqual(clean_reply("“你好”"), "你好")
+        self.assertEqual(clean_reply("'你好'"), "你好")
+        self.assertEqual(clean_reply("“你好"), "“你好")  # unpaired stays
+
+    def test_strips_reply_prefix(self):
+        self.assertEqual(clean_reply("回复：你好"), "你好")
+        self.assertEqual(clean_reply("回复:你好"), "你好")
+        self.assertEqual(clean_reply("答复： 你好"), "你好")
+
+    def test_strips_nested_quotes_and_prefix(self):
+        self.assertEqual(clean_reply('"回复：“你好”"'), "你好")
+        self.assertEqual(clean_reply("回复：“你好呀”"), "你好呀")
+
+    def test_empty_results_stay_empty(self):
+        self.assertEqual(clean_reply(""), "")
+        self.assertEqual(clean_reply("   "), "")
+        self.assertEqual(clean_reply("“”"), "")
+        self.assertEqual(clean_reply(None), "")
+
+
+# --- generate / sync / fallback ---------------------------------------------
+
+class TestGenerate(unittest.TestCase):
+    def test_generate_joins_chunks(self):
+        gen = ReplyGenerator(client=FakeStreamClient(["你好", "呀", "！"]))
+        self.assertEqual(asyncio.run(gen.generate("你好")), "你好呀！")
+
+    def test_generate_propagates_llm_error_untouched(self):
+        err = LlmError("boom")
+        gen = ReplyGenerator(client=FakeStreamClient(error=err))
+        with self.assertRaises(LlmError) as caught:
+            asyncio.run(gen.generate("你好"))
+        self.assertIs(caught.exception, err)
+
+    def test_generate_cleans_model_artifacts(self):
+        fake = FakeStreamClient(['"回复：', "你好呀", '"  \n\n'])
+        gen = ReplyGenerator(client=fake)
+        self.assertEqual(asyncio.run(gen.generate("你好")), "你好呀")
+
+    def test_generate_payload_carries_memory_block(self):
+        fake = FakeStreamClient(["好"])
+        gen = ReplyGenerator(client=fake)
+        self.assertEqual(asyncio.run(gen.generate("你好呀", {"title": "打招呼", "reply_text": "你好"})), "好")
+        payload = fake.received[0]
+        self.assertIn("【记忆块】标题：打招呼", payload)
+        self.assertIn("上次回复：你好", payload)
+        self.assertIn("用户说：你好呀", payload)
+
+    def test_generate_payload_without_memory(self):
+        fake = FakeStreamClient(["好"])
+        gen = ReplyGenerator(client=fake)
+        asyncio.run(gen.generate("今天天气怎么样"))
+        self.assertIn("（没有相关记忆）", fake.received[0])
+
+    def test_generate_payload_orders_history_before_input(self):
+        fake = FakeStreamClient(["好"])
+        gen = ReplyGenerator(client=fake)
+        asyncio.run(
+            gen.generate(
+                "再说一遍",
+                history=[{"role": "user", "content": "你好"}, {"role": "assistant", "content": "嗨"}],
+            )
+        )
+        payload = fake.received[0]
+        self.assertIn("用户说：你好", payload)
+        self.assertIn("机器人说：嗨", payload)
+        self.assertLess(payload.index("机器人说：嗨"), payload.index("用户说：再说一遍"))
+
+
+class TestSyncAndFallback(unittest.TestCase):
+    def test_generate_sync_works_without_loop(self):
+        gen = ReplyGenerator(client=FakeStreamClient(["同步"]))
+        self.assertEqual(gen.generate_sync("你好"), "同步")
+
+    def test_fallback_uses_memory_reply_text(self):
+        gen = ReplyGenerator(client=FakeStreamClient(error=LlmError("down")))
+        with self.assertLogs("xiaozhi.llm_reply", level="WARNING"):
+            text, fell_back = gen.generate_with_fallback("你好", {"reply_text": "你好呀，我是小 S"})
+        self.assertEqual((text, fell_back), ("你好呀，我是小 S", True))
+
+    def test_fallback_uses_default_constant_without_reply_text(self):
+        gen = ReplyGenerator(client=FakeStreamClient(error=LlmError("down")))
+        with self.assertLogs("xiaozhi.llm_reply", level="WARNING"):
+            text, fell_back = gen.generate_with_fallback("你好", {"title": "打招呼"})
+        self.assertEqual((text, fell_back), (DEFAULT_FALLBACK, True))
+
+    def test_fallback_on_empty_result(self):
+        gen = ReplyGenerator(client=FakeStreamClient(["  ", "\n"]))
+        with self.assertLogs("xiaozhi.llm_reply", level="WARNING"):
+            text, fell_back = gen.generate_with_fallback("你好", None)
+        self.assertEqual((text, fell_back), (DEFAULT_FALLBACK, True))
+
+    def test_success_returns_fallback_false(self):
+        gen = ReplyGenerator(client=FakeStreamClient(["你好", "！"]))
+        text, fell_back = gen.generate_with_fallback("你好", {"reply_text": "不用这个"})
+        self.assertEqual((text, fell_back), ("你好！", False))
+
+
+class TestClientConstruction(unittest.TestCase):
+    def test_factory_receives_thinking_disabled(self):
+        gen = ReplyGenerator(
+            client_factory=RecordingFactory,
+            config={"llm": {"model": "test-model", "api_key": "k", "system_prompt": "测试人设。"}},
+        )
+        self.assertEqual(asyncio.run(gen.generate("你好")), "好的")
+        kwargs = gen._client.kwargs
+        self.assertEqual(kwargs["thinking"], "disabled")
+        self.assertEqual(kwargs["model"], "test-model")
+        self.assertIn("测试人设。", kwargs["system_prompt"])
+        self.assertIn("记忆块", kwargs["system_prompt"])
+
+    def test_empty_config_uses_module_defaults(self):
+        gen = ReplyGenerator(client_factory=RecordingFactory, config={})
+        asyncio.run(gen.generate("你好"))
+        kwargs = gen._client.kwargs
+        self.assertEqual(kwargs["thinking"], "disabled")
+        self.assertEqual(kwargs["base_url"], DEFAULT_BASE_URL)
+        self.assertEqual(kwargs["api_key"], "")
+        self.assertEqual(kwargs["temperature"], DEFAULT_TEMPERATURE)
+
+
+class TestGenerateSyncInsideLoop(unittest.IsolatedAsyncioTestCase):
+    async def test_generate_sync_inside_running_loop(self):
+        gen = ReplyGenerator(client=FakeStreamClient(["循环内"]))
+        self.assertEqual(gen.generate_sync("你好"), "循环内")
+
+
+# --- load_reply_config ---------------------------------------------------------
+
+class TestLoadReplyConfig(unittest.TestCase):
+    def test_reads_llm_section_from_file(self):
+        payload = {
+            "server": {"port": 8765},
+            "llm": {
+                "base_url": "http://x", "api_key": "k", "model": "m",
+                "temperature": 0.3, "max_tokens": 100, "system_prompt": "人设", "timeout": 5,
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
+            cfg = load_reply_config(path=path)
+        self.assertEqual(cfg["base_url"], "http://x")
+        self.assertEqual(cfg["model"], "m")
+        self.assertEqual(cfg["temperature"], 0.3)
+        self.assertEqual(cfg["max_tokens"], 100)
+        self.assertEqual(cfg["timeout"], 5.0)
+
+    def test_missing_file_uses_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = load_reply_config(path=os.path.join(tmp, "nope.json"))
+        self.assertEqual(cfg["model"], DEFAULT_MODEL)
+        self.assertEqual(cfg["api_key"], "")
+
+    def test_missing_section_and_keys_do_not_raise(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({"server": {}}, fh)
+            cfg = load_reply_config(path=path)
+        self.assertEqual(cfg["api_key"], "")  # 缺 api_key 不抛异常，留给调用方判断
+        self.assertEqual(cfg["model"], DEFAULT_MODEL)
+
+    def test_none_and_bad_values_fall_back_to_defaults(self):
+        cfg = load_reply_config(
+            {"llm": {"model": None, "temperature": "bad", "max_tokens": "abc", "timeout": None}}
+        )
+        self.assertEqual(cfg["model"], DEFAULT_MODEL)
+        self.assertEqual(cfg["temperature"], DEFAULT_TEMPERATURE)
+        self.assertIsNone(cfg["max_tokens"])
+        self.assertEqual(cfg["timeout"], DEFAULT_TIMEOUT)
+
+    def test_mapping_config_takes_precedence_over_path(self):
+        cfg = load_reply_config({"llm": {"model": "direct"}}, path="whatever-does-not-exist.json")
+        self.assertEqual(cfg["model"], "direct")
+
+
+if __name__ == "__main__":
+    unittest.main()

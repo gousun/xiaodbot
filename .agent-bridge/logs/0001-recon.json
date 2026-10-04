@@ -1,0 +1,13 @@
+{
+  "label": "0001-recon",
+  "cwd": "E:\\PROJECTS\\spheribot",
+  "mode": "yolo",
+  "resume": "sess_733f6bd9-6198-445e-acc8-58f39147c692",
+  "cont": false,
+  "promptChars": 221,
+  "exitCode": 0,
+  "durationMs": 308386,
+  "startedAt": "2026-10-03T14:35:23.597Z",
+  "stdout": "{\n  \"sessionId\": \"sess_733f6bd9-6198-445e-acc8-58f39147c692\",\n  \"traceId\": \"637f6e24-eda7-4176-8ec8-76ce77387cbb\",\n  \"turnId\": \"turn_a9c1ed80-c08a-456e-8f54-5e2a116c0383\",\n  \"response\": \"RECON-DONE\",\n  \"usage\": {\n    \"source\": \"provider\",\n    \"modelRequestCount\": 8,\n    \"inputTokens\": 350845,\n    \"outputTokens\": 8884,\n    \"totalTokens\": 359729,\n    \"cacheReadTokens\": 337728,\n    \"cacheWriteTokens\": 0,\n    \"reasoningTokens\": 5539,\n    \"webFetchRequests\": 0,\n    \"webSearchRequests\": 0\n  },\n  \"eventCount\": 6206,\n  \"projection\": {\n    \"status\": \"idle\",\n    \"turnCount\": 1,\n    \"totalTokenCount\": 359729,\n    \"contextUsed\": 51122,\n    \"contextWindow\": 200000\n  }\n}\n",
+  "stderr": "ZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\nZCode Built-in skipped (not-due)\n"
+}

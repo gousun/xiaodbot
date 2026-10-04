@@ -1,0 +1,10 @@
+[laya_service 2026-10-04T01:44:00.041] laya_service starting (pid=41216)
+[laya_service 2026-10-04T01:44:01.825] building laya Router (device=cuda)
+[laya_service 2026-10-04T01:44:01.826] preloading checkpoints ['english', 'multilingual'] (cold load ~69s)...
+[laya_service 2026-10-04T01:45:32.794] preloaded ['english', 'multilingual'] in 91.0s
+[laya_service 2026-10-04T01:45:32.804] shortlist embed_fn ready
+[laya_service 2026-10-04T01:45:33.148] warmup done in 344ms (model=english)
+[laya_service 2026-10-04T01:45:33.172] warmup done in 23ms (model=multilingual)
+[laya_service 2026-10-04T01:45:33.176] listening on http://127.0.0.1:7861 (device=cuda)
+[laya_service 2026-10-04T01:45:34.349] 127.0.0.1 - "GET /health HTTP/1.1" 200 -
+[laya_service 2026-10-04T01:45:34.433] 127.0.0.1 - "POST /decide HTTP/1.1" 200 -

@@ -1,0 +1,9 @@
+{
+  "label": "bridge-v2-selftest",
+  "exitCode": 0,
+  "timedOut": false,
+  "durationMs": 9304,
+  "sessionId": "sess_d9e395d5-18e3-4144-8264-a1abd62785e8",
+  "cliVersion": "0.16.9",
+  "logPath": "E:\\PROJECTS\\spheribot\\.agent-bridge\\logs\\bridge-v2-selftest.json"
+}

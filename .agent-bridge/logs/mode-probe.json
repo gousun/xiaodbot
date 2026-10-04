@@ -1,0 +1,17 @@
+{
+  "label": "mode-probe",
+  "cwd": "E:\\PROJECTS\\spheribot",
+  "mode": "build",
+  "resume": null,
+  "fresh": true,
+  "cont": false,
+  "cliVersion": "0.16.9",
+  "promptChars": 116,
+  "exitCode": 0,
+  "timedOut": false,
+  "durationMs": 35614,
+  "startedAt": "2026-10-03T15:27:24.910Z",
+  "sessionId": "sess_990d7aa6-142e-45a3-859e-0e91608068ff",
+  "stdout": "{\n  \"sessionId\": \"sess_990d7aa6-142e-45a3-859e-0e91608068ff\",\n  \"traceId\": \"3a401fda-c78d-4870-ae40-a7b0016b1bb9\",\n  \"turnId\": \"turn_e2bfb543-27bc-4856-9da7-40478870fb07\",\n  \"response\": \"WRITE-BLOCKED\",\n  \"usage\": {\n    \"source\": \"provider\",\n    \"modelRequestCount\": 2,\n    \"inputTokens\": 43042,\n    \"outputTokens\": 382,\n    \"totalTokens\": 43424,\n    \"cacheReadTokens\": 24960,\n    \"cacheWriteTokens\": 0,\n    \"reasoningTokens\": 339,\n    \"webFetchRequests\": 0,\n    \"webSearchRequests\": 0\n  },\n  \"eventCount\": 373,\n  \"projection\": {\n    \"status\": \"idle\",\n    \"turnCount\": 1,\n    \"totalTokenCount\": 43424,\n    \"contextUsed\": 21871,\n    \"contextWindow\": 200000\n  }\n}\n",
+  "stderr": "ZCode Built-in skipped (not-due)\n"
+}
