@@ -85,7 +85,12 @@ def _normalize_config(raw: Mapping[str, Any] | None) -> dict:
     # 0039：三层召回的第 2/3 层（Laya 初筛召回 + LLM 精排）
     memory.setdefault("semantic_recall_enabled", True)
     memory.setdefault("semantic_top_k", 3)
-    memory.setdefault("semantic_hit_score", 0.86)
+    # 0039 实测：Laya 编码器的余弦被压缩在 0.80~0.93 的窄带里，**没有区分度** ——
+    # 「今天天气怎么样」对移动记忆得 0.877，正确说法「往前走」也只有 0.886，
+    # 而「完全无关的一句话测试」能得 0.901（比正确答案还高）。
+    # 所以**绝对分数不能用来做命中决定**，只能排序取候选；默认设成不可达的 1.01，
+    # 强制走 LLM 精排（= Laya 初筛 + LLM 决断）。将来换到有区分度的编码器时调低即可恢复捷径。
+    memory.setdefault("semantic_hit_score", 1.01)
     memory.setdefault("semantic_min_score", 0.45)
     return {
         "laya": laya,
@@ -538,7 +543,7 @@ class ProcessingPipeline:
             if not candidates:
                 return None, ""
             top = candidates[0]
-            if top.get("score", 0.0) >= float(self._config["memory"].get("semantic_hit_score", 0.86)):
+            if top.get("score", 0.0) >= float(self._config["memory"].get("semantic_hit_score", 1.01)):
                 memory = top.get("memory")
                 if isinstance(memory, dict):
                     return memory, "语义召回直接命中"

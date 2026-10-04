@@ -131,10 +131,19 @@ def handle_embed(payload: dict[str, Any], embed_fn: Any) -> dict[str, Any]:
     vectors = embed_fn(texts)
     if vectors is None:
         raise ValueError("encoder returned nothing")
-    if not isinstance(vectors, list):
+    # 0039 修复：Laya 的 encoder 常常返回 numpy 数组——可能是 2-D 数组
+    # （整个批次一个 array），也可能把每个向量变成 np.ndarray。这两种都既不是
+    # list 也不是 list[list]，原先的 isinstance 检查会把它们误判成
+    # "encoder returned a non-list vector"（线上就是这个 400）。
+    # 先统一用 .tolist() 归一化，再走原来的类型校验。
+    if hasattr(vectors, "tolist"):
+        vectors = vectors.tolist()
+    if not isinstance(vectors, (list, tuple)):
         vectors = [vectors]  # 单条模式（encoder 返回一个向量）→ 包一层
     normalized: list[list[float]] = []
     for vector in vectors:
+        if hasattr(vector, "tolist"):
+            vector = vector.tolist()
         if not isinstance(vector, (list, tuple)):
             raise ValueError("encoder returned a non-list vector")
         normalized.append([float(x) for x in vector])

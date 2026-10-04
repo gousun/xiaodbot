@@ -881,7 +881,11 @@ class TestSemanticRecall(PipelineTestCase):
             route_result=miss_route(),
         )
         agent = FakeAgent()
-        result = self.pipeline(laya=laya, agent=agent).process("往前挪一点")
+        # 0039：默认 semantic_hit_score=1.01（绝对分数不可信，强制走 LLM 精排），
+        # 本用例专门覆盖「高分直接命中」这条捷径，所以显式把阈值调回 0.86。
+        result = self.pipeline(
+            laya=laya, agent=agent, config={"memory": {"semantic_hit_score": 0.86}},
+        ).process("往前挪一点")
         self.assertTrue(result.hit)
         self.assertFalse(result.used_agent)
         self.assertEqual(agent.miss_calls, [])
@@ -895,7 +899,9 @@ class TestSemanticRecall(PipelineTestCase):
             route_result=miss_route(),
         )
         with mock.patch("pipeline.judge_same_intent") as fake_judge:
-            self.pipeline(laya=laya).process("往前挪一点")
+            self.pipeline(
+                laya=laya, config={"memory": {"semantic_hit_score": 0.86}},
+            ).process("往前挪一点")
         self.assertEqual(fake_judge.call_count, 0)  # top1 达标 → 不调 LLM 精排
 
     def test_low_score_llm_pick_hits(self):
@@ -953,7 +959,9 @@ class TestSemanticRecall(PipelineTestCase):
             shortlist=[{"memory": memory, "score": 0.9}],
             route_result=miss_route(),
         )
-        self.pipeline(laya=laya).process("往前挪一点")
+        self.pipeline(
+            laya=laya, config={"memory": {"semantic_hit_score": 0.86}},
+        ).process("往前挪一点")
         self.assertEqual(self.store.get_memory(memory["id"])["hit_count"], 1)  # hit_count 自增
         row = self.store.recent_hits()[0]
         self.assertEqual(row["outcome"], "hit")
