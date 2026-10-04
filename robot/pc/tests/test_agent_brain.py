@@ -985,5 +985,120 @@ class TestMaxStepsAndPrompt(AgentTestCase):
         self.assertIn("立刻 finish", system_content)
 
 
+# ---- 0032：action 归一化共用 helper（remember / create_memory / update_memory） ----
+
+class TestActionArgResolution(AgentTestCase):
+    def test_remember_with_builtin_name_writes_valid_action(self):
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", index_path="g", label="g",
+                                           description="G 类", title="挥手", action="wave")]),
+                assistant("好", [tool_call("c2", "finish", reply_text="好", summary="ok")]),
+            ]
+        )
+        result = brain.handle_miss("挥手")
+        memory = self.store.find_memories("g")[0]
+        self.assertEqual(memory["action"]["name"], "wave")
+        self.assertEqual(validate_action(memory["action"]), [])  # 补全成完整合法 spec
+        self.assertEqual(result["memory_id"], memory["id"])      # 返回 id 可查且动作正确
+
+    def test_remember_with_name_shorthand_dict(self):
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", index_path="g", label="g",
+                                           description="G 类", title="点头", action={"name": "nod"})]),
+                assistant("好", [tool_call("c2", "finish", reply_text="好", summary="ok")]),
+            ]
+        )
+        brain.handle_miss("点点头")
+        memory = self.store.find_memories("g")[0]
+        self.assertEqual(memory["action"]["name"], "nod")
+        self.assertEqual(validate_action(memory["action"]), [])
+
+    def test_remember_with_full_spec_passthrough(self):
+        spec = {"name": "custom_move", "label": "自定义动作", "duration_ms": 500,
+                "keyframes": [{"t": 0, "joints": {"head_lift": 90}},
+                              {"t": 500, "joints": {"head_lift": 120}}]}
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", index_path="g", label="g",
+                                           description="G 类", title="自定义动作", action=spec)]),
+                assistant("好", [tool_call("c2", "finish", reply_text="好", summary="ok")]),
+            ]
+        )
+        brain.handle_miss("记个动作")
+        self.assertEqual(self.store.find_memories("g")[0]["action"], spec)  # 原样写入
+
+    def test_remember_unknown_action_name_error_not_raise(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", index_path="g", label="g",
+                                           description="G 类", title="x", action="不存在的动作")]),
+                assistant("我换成 wave 重试"),
+            ]
+        )
+        result = brain.handle_miss("记一下")  # 不抛、循环继续
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn('"error"', content)
+        self.assertIn("unknown action name", content)
+        self.assertIn("wave", content)  # 错误里列出可用内置动作名
+        self.assertEqual(self.store.find_memories("g"), [])  # 没写入
+
+    def test_remember_without_action_writes_memory(self):
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", index_path="g", label="g",
+                                           description="G 类", title="纯文本记忆")]),
+                assistant("好", [tool_call("c2", "finish", reply_text="好", summary="ok")]),
+            ]
+        )
+        result = brain.handle_miss("记一下")
+        memory = self.store.find_memories("g")[0]
+        self.assertIsNone(memory["action"])       # 动作可为 None
+        self.assertIsNone(result["action"])
+
+    def test_create_memory_and_remember_parse_identically(self):
+        self.store.create_index("g", "g", "G 类")
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "create_memory", index_path="g", title="a", action="nod")]),
+                assistant(None, [tool_call("c2", "remember", index_path="g", title="b", action={"name": "nod"})]),
+                assistant("好", [tool_call("c3", "finish", reply_text="好", summary="ok")]),
+            ]
+        )
+        brain.run("记两条")
+        first, second = self.store.find_memories("g")
+        self.assertEqual(first["action"], second["action"])  # 同一 helper → 解析一致
+        self.assertEqual(validate_action(first["action"]), [])
+
+    def test_update_memory_action_shorthand(self):
+        self.store.create_index("g", "g", "G 类")
+        mid = self.store.create_memory("g", "问好", reply_text="你好呀")
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "update_memory", memory_id=mid, action="nod")]),
+                assistant("好", [tool_call("c2", "finish", reply_text="好", summary="ok")]),
+            ]
+        )
+        brain.run("补动作")
+        memory = self.store.get_memory(mid)
+        self.assertEqual(memory["action"]["name"], "nod")
+        self.assertEqual(validate_action(memory["action"]), [])
+
+    def test_remember_returns_findable_memory_id(self):
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", index_path="g", label="g",
+                                           description="G 类", title="挥手", action="wave")]),
+                assistant("好", [tool_call("c2", "finish", reply_text="好", summary="ok")]),
+            ]
+        )
+        result = brain.handle_miss("挥手")
+        memory = self.store.get_memory(result["memory_id"])
+        self.assertIsNotNone(memory)
+        self.assertEqual(memory["action"]["name"], "wave")
+        self.assertEqual(validate_action(memory["action"]), [])
+
+
 if __name__ == "__main__":
     unittest.main()

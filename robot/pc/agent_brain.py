@@ -223,7 +223,8 @@ AGENT_TOOLS: list[dict] = [
         "remember",
         "一步完成「确保索引节点存在 + 写入记忆」——MISS 建记忆的优先选择，"
         "比 create_index_node+create_memory 少 1~2 次往返。索引已存在时不覆盖已有 description"
-        "（原描述为空时才用新描述补上）；节点不存在时 label/description 必填",
+        "（原描述为空时才用新描述补上）；节点不存在时 label/description 必填。"
+        "action 可以是内置动作名（如 \"wave\"）、{\"name\": \"wave\"} 简写或完整 ActionSpec",
         {
             "index_path": {"type": "string", "description": "索引路径，如 greeting/hello"},
             "label": {"type": "string", "description": "给路由用的短标识（英文/拼音）；节点已存在可省略"},
@@ -232,7 +233,8 @@ AGENT_TOOLS: list[dict] = [
             "title": {"type": "string"},
             "reply_text": {"type": "string", "description": "可复用的回复"},
             "keywords": {"type": "string", "description": "逗号分隔关键词"},
-            "action": {"type": "object", "description": "ActionSpec，可省略（记忆不一定有动作）"},
+            "action": {"type": ["string", "object"],
+                       "description": "内置动作名（如 \"wave\"）、{\"name\": \"wave\"} 简写或完整 ActionSpec；可省略（记忆不一定有动作）"},
             "expression": {"type": ["string", "object"],
                            "description": "内置表情名（happy/sad/angry/sleepy 等）或完整 expression spec；省略＝无表情"},
             "notes": {"type": "string"},
@@ -874,14 +876,43 @@ class AgentBrain:
         node = self._store.update_index(path, **patch)
         return {"ok": True, "node": node}
 
+    def _resolve_action_arg(self, value: Any) -> tuple[dict | None, str | None]:
+        """0032：把模型给的 action 参数归一化成完整 ActionSpec（create_memory /
+        update_memory / remember 共用，避免再次漂移）。
+
+        支持：None → None；完整 spec（dict，校验通过原样返回）；内置动作名（str，
+        查 action_model.builtin_actions()）；{"name": "wave"} 名字简写（用内置动作
+        补全成完整 spec）。解析失败返回 (None, 错误字符串)——错误里列出可用内置
+        动作名方便模型纠正；不抛。"""
+        if value is None:
+            return None, None
+        builtins = action_model.builtin_actions()
+        known = "；可用内置动作：" + "、".join(sorted(builtins))
+        if isinstance(value, str):
+            name = value.strip()
+            if name in builtins:
+                return copy.deepcopy(builtins[name]), None
+            return None, f"unknown action name: {name}{known}；也可以传完整 ActionSpec"
+        if isinstance(value, dict):
+            if action_model.validate_action(value) == []:
+                return copy.deepcopy(value), None
+            name = str(value.get("name") or "").strip()
+            if name in builtins:
+                merged = copy.deepcopy(builtins[name])
+                merged.update(value)  # 名字简写：内置动作补全，模型给的键覆盖
+                if action_model.validate_action(merged) == []:
+                    return merged, None
+            return None, f"invalid action spec: {'; '.join(action_model.validate_action(value))}{known}"
+        return None, f"action must be a builtin name string or an ActionSpec object, got {type(value).__name__}"
+
     def _tool_create_memory(self, args: dict) -> dict:
         index_path = _clean_str(args.get("index_path"))
         title = _clean_str(args.get("title"))
         if not index_path or not title:
             return {"error": "index_path and title are required"}
-        action = args.get("action")
-        if action is not None and not isinstance(action, dict):
-            return {"error": "action must be an ActionSpec object or null"}
+        action, action_error = self._resolve_action_arg(args.get("action"))
+        if action_error:
+            return {"error": action_error}
         expression_arg = args.get("expression")
         expression: dict[str, Any] | None = None
         if expression_arg is not None:
@@ -923,9 +954,9 @@ class AgentBrain:
             if args.get(key) is not None:
                 patch[key] = str(args[key])
         if "action" in args:
-            action = args["action"]
-            if action is not None and not isinstance(action, dict):
-                return {"error": "action must be an ActionSpec object or null"}
+            action, action_error = self._resolve_action_arg(args["action"])
+            if action_error:
+                return {"error": action_error}
             patch["action"] = action
         if "expression" in args:
             expression_arg = args["expression"]
