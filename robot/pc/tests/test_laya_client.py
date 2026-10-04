@@ -35,23 +35,34 @@ def laya_answer(
     probabilities: dict | None = None,
     need_agent: float = 0.0,
     omit_probabilities: bool = False,
+    kind: str | None = None,
+    kind_p1: float = 0.0,
 ) -> dict:
     """One /decide response body shaped like laya_service's.
 
     ``omit_probabilities=True`` builds a bucket WITHOUT the probabilities key
-    to exercise the degraded gate path (design §4.6).
+    to exercise the degraded gate path (design §4.6).  ``kind``/``kind_p1``
+    是 0033 的前置分流判别（不给则答案里没有 kind 键）。
     """
     bucket = {"type": "choice", "choice": choice, "confidence": confidence}
     if not omit_probabilities:
         if probabilities is None:
             probabilities = {choice: round(confidence, 4)} if choice else {}
         bucket["probabilities"] = probabilities
+    answers = {
+        "bucket": bucket,
+        "need_agent": {"type": "noul", "noul": need_agent},
+    }
+    if kind is not None:
+        answers["kind"] = {
+            "type": "choice",
+            "choice": kind,
+            "confidence": kind_p1,
+            "probabilities": {kind: kind_p1},
+        }
     return {
         "ok": True,
-        "answers": {
-            "bucket": bucket,
-            "need_agent": {"type": "noul", "noul": need_agent},
-        },
+        "answers": answers,
         "routing": {"model": "multilingual", "reason": "test"},
         "shortlist": None,
         "latency_ms": 1,
@@ -521,6 +532,8 @@ class TestConfig(StoreTestCase):
                 "miss_on_low_overlap": 0.34,  # 0029/0030：judge_hit 兜底 overlap 阈值
                 "use_same_intent_check": True,  # 0030：Laya 同义二次复核
                 "same_intent_min_prob": 0.6,
+                "use_preroute": True,  # 0033：前置分流（fail-safe，默认走 agent）
+                "preroute_min_prob": 0.75,
                 "shortlist_k": 20,
                 "use_shortlist": True,
                 "confidence_threshold": 0.45,  # legacy, readable, unused in gating
@@ -570,7 +583,8 @@ class TestErrorPropagation(StoreTestCase):
     def test_route_result_type_is_dataclass_fields(self):
         self.assertEqual(
             [f.name for f in RouteResult.__dataclass_fields__.values()],
-            ["hit", "path", "memory", "confidence", "need_agent", "trace", "reason"],
+            ["hit", "path", "memory", "confidence", "need_agent", "trace", "reason",
+             "kind", "kind_p1"],
         )
 
 
@@ -870,6 +884,66 @@ class TestSameIntentProbe(StoreTestCase):
             text="往前走",
         )
         self.assertTrue(result.hit)
+
+
+# ---- 0033：前置分流（kind 判别随批带回） ----
+
+class TestPreRoute(StoreTestCase):
+    def test_kind_question_in_same_batch_no_extra_call(self):
+        build_tree(self.store)
+        result = self.route(
+            [laya_answer("greeting", kind="answer_only", kind_p1=0.9),
+             laya_answer("hello", kind="answer_only", kind_p1=0.9)],
+        )
+        self.assertTrue(result.hit)
+        # 3 次调用 = 2 层路由（greeting→hello）+ 1 次 0030 同义复核探针。
+        # kind 与 bucket/need_agent 在同一次 decide 里发送（见实现：同一个 questions
+        # dict 一次 self.decide），没有因 kind 增加任何额外路由调用。
+        self.assertEqual(len(self.fake.calls), 3)
+        for call in self.fake.calls[:2]:  # 两层路由调用都同时携带三个问题
+            questions = call["questions"]
+            self.assertIn("bucket", questions)
+            self.assertIn("need_agent", questions)
+            self.assertIn("kind", questions)
+        probe_questions = self.fake.calls[2]["questions"]
+        self.assertIn("same_intent", probe_questions)     # 第 3 次是同义复核探针
+        self.assertNotIn("kind", probe_questions)
+        questions = self.fake.calls[0]["questions"]
+        self.assertEqual(questions["kind"]["type"], "choice")
+        self.assertEqual(
+            set(questions["kind"]["criteria"]),
+            {"answer_only", "action", "remember", "other"},
+        )
+
+    def test_kind_and_p1_carried_on_hit(self):
+        build_tree(self.store)
+        result = self.route(
+            [laya_answer("greeting", kind="answer_only", kind_p1=0.9),
+             laya_answer("hello", kind="answer_only", kind_p1=0.9)],
+        )
+        self.assertTrue(result.hit)
+        self.assertEqual(result.kind, "answer_only")
+        self.assertEqual(result.kind_p1, 0.9)
+        self.assertEqual(result.trace[0]["kind"], "answer_only")
+        self.assertEqual(result.trace[0]["kind_p1"], 0.9)
+
+    def test_kind_carried_on_miss(self):
+        build_tree(self.store)
+        result = self.route([laya_answer("greeting", 0.2, kind="action", kind_p1=0.8)])
+        self.assertFalse(result.hit)
+        self.assertEqual(result.kind, "action")
+        self.assertEqual(result.kind_p1, 0.8)
+
+    def test_route_result_kind_defaults(self):
+        result = RouteResult(hit=False, path=None, memory=None, confidence=0.0, need_agent=False)
+        self.assertEqual(result.kind, "")
+        self.assertEqual(result.kind_p1, 0.0)
+
+    def test_kind_defaults_empty_without_answer(self):
+        build_tree(self.store)
+        result = self.route([laya_answer("hello")])  # 答案里没有 kind 键
+        self.assertEqual(result.kind, "")
+        self.assertEqual(result.kind_p1, 0.0)
 
 
 if __name__ == "__main__":

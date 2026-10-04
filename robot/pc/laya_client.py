@@ -56,6 +56,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # 0030：Laya 同义二次复核（judge_hit 放行后再问一次"是不是同一件事"）
     "use_same_intent_check": True,
     "same_intent_min_prob": 0.6,
+    # 0033 (③)：前置分流——kind=answer_only 且置信度达标且无动作词才走便宜直答
+    #（fail-safe：默认走 agent；kind 判别方向可能反，必须有正面证据 + 动作词否决）
+    "use_preroute": True,
+    "preroute_min_prob": 0.75,
     "shortlist_k": 20,
     "use_shortlist": True,
     # Legacy key (design §4.6): still read for compatibility with old
@@ -91,6 +95,10 @@ class RouteResult:
     need_agent: bool
     trace: list[dict[str, Any]] = field(default_factory=list)
     reason: str = ""
+    # 0033 (③)：前置分流——这句话该 answer_only / action / remember / other 怎么处理，
+    # 以及该判定的 top 概率。默认值保证既有构造点不受影响。
+    kind: str = ""
+    kind_p1: float = 0.0
 
 
 def load_config(path: str = "config.json") -> dict[str, Any]:
@@ -166,13 +174,15 @@ class LayaClient:
         level = 0
         confidence = 0.0
         need_agent = False
+        kind = ""
+        kind_p1 = 0.0
         while True:
             children = store.list_children(current or None)
             if not children:
                 break  # current is a leaf (an empty tree was excluded above)
             level += 1
             if level > int(cfg["max_depth"]):
-                return RouteResult(False, None, None, confidence, need_agent, trace, "超过最大深度")
+                return RouteResult(False, None, None, confidence, need_agent, trace, "超过最大深度", kind, kind_p1)
             # 0028：空 description 的节点用兜底描述（label+子节点+记忆），绝不把空串传给
             # Laya——空描述的选项在路由竞争中必败，用户会看到「写入记忆后仍然 MISS」。
             criteria: dict[str, str] = {}
@@ -196,6 +206,17 @@ class LayaClient:
                     },
                 },
                 "need_agent": {"type": "noul", "instructions": NEED_AGENT_INSTRUCTIONS},
+                # 0033 (③)：前置分流问题——与 bucket/need_agent 同一批，不额外发请求
+                "kind": {
+                    "type": "choice",
+                    "instructions": "用户这句话该怎么处理？",
+                    "criteria": {
+                        "answer_only": "可以直接回答的普通问题或闲聊，不需要动作、不需要查个人记忆。例：今天天气怎么样、你叫什么、讲个笑话",
+                        "action": "要求机器人做身体动作或移动，哪怕句子像招呼。例：挥挥手、往前走、左转、抬手、转个圈、停下",
+                        "remember": "用户在介绍自己、表达喜好、或要求你记住某事。例：我叫小明、我喜欢吃苹果、记住我住北京",
+                        "other": "其它：需要回忆之前聊过的内容、或意图不明",
+                    },
+                },
             }
             shortlist = None
             if cfg["use_shortlist"] and len(children) > int(cfg["shortlist_k"]):
@@ -209,6 +230,15 @@ class LayaClient:
             need_prob = _as_float(answers.get("need_agent", {}).get("noul"), 0.0)
             if need_prob >= float(cfg["need_agent_threshold"]):
                 need_agent = True
+            # 0033 (③)：前置分流结果（最后一层的值生效）
+            kind_answer = answers.get("kind") or {}
+            kind_choice = str(kind_answer.get("choice") or "")
+            if kind_choice:
+                kind = kind_choice
+                kind_p1 = (
+                    _numeric((kind_answer.get("probabilities") or {}).get(kind_choice))
+                    or _as_float(kind_answer.get("confidence"), 0.0)
+                )
             chosen = next((child for child in children if child["label"] == choice), None)
             # 候选数要算上逃生项（它也是模型可选项之一）
             n_options = _effective_n_options(len(children) + 1, result.get("shortlist"))
@@ -259,6 +289,8 @@ class LayaClient:
                     "probabilities": probabilities,
                     "need_agent_prob": need_prob,
                     "desc_fallbacks": desc_fallbacks,
+                    "kind": kind,
+                    "kind_p1": kind_p1,
                     "p1": p1,
                     "p2": p2,
                     "n_options": n_options,
@@ -268,11 +300,11 @@ class LayaClient:
                 }
             )
             if not passed:
-                return RouteResult(False, None, None, confidence, need_agent, trace, fail_reason)
+                return RouteResult(False, None, None, confidence, need_agent, trace, fail_reason, kind, kind_p1)
             current = chosen["path"]
         memories = store.find_memories(current)
         if not memories:
-            return RouteResult(False, None, None, confidence, need_agent, trace, "叶子下没有记忆")
+            return RouteResult(False, None, None, confidence, need_agent, trace, "叶子下没有记忆", kind, kind_p1)
         best = max(memories, key=lambda memory: memory["hit_count"])
         # 0029/0030：命中判别——正向覆盖 / 部位方向互斥守卫 / overlap 兜底。
         # 错误命中会让机器人做错动作，比 MISS 危险得多。
@@ -293,7 +325,7 @@ class LayaClient:
             trace[-1]["same_intent_p1"] = same_p1
             if same_p1 < float(cfg["same_intent_min_prob"]):
                 return RouteResult(False, None, None, confidence, need_agent, trace, "laya_same_intent_reject")
-        return RouteResult(True, current, best, confidence, need_agent, trace, f"命中记忆「{best['title']}」")
+        return RouteResult(True, current, best, confidence, need_agent, trace, f"命中记忆「{best['title']}」", kind, kind_p1)
 
     def _same_intent_probe(self, text: str, memory: Mapping[str, Any], cfg: Mapping[str, Any]) -> float | None:
         """0030 B：同义二次复核。返回 same 侧概率（0..1）；关闭/不可用/判不出 → None（按放行）。"""

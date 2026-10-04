@@ -59,7 +59,8 @@ def hit_route(memory: dict | None = None, need_agent: bool = False, trace: list 
     )
 
 
-def miss_route(need_agent: bool = False, trace: list | None = None) -> RouteResult:
+def miss_route(need_agent: bool = False, trace: list | None = None,
+               kind: str = "", kind_p1: float = 0.0) -> RouteResult:
     return RouteResult(
         hit=False,
         path=None,
@@ -68,6 +69,8 @@ def miss_route(need_agent: bool = False, trace: list | None = None) -> RouteResu
         need_agent=need_agent,
         trace=trace or [],
         reason="索引为空",
+        kind=kind,
+        kind_p1=kind_p1,
     )
 
 
@@ -664,6 +667,93 @@ class TestMissAlwaysAgent(PipelineTestCase):
         result = self.pipeline(laya=None, agent=agent).process("你好呀")
         self.assertEqual(len(agent.miss_calls), 1)
         self.assertTrue(result.used_agent)
+
+
+# ---- 0033 (③)：Laya 前置分流（fail-safe，默认走 agent） ----
+
+class TestPreRouteDivert(PipelineTestCase):
+    def answer_only_miss(self, kind_p1: float = 0.9) -> RouteResult:
+        return miss_route(kind="answer_only", kind_p1=kind_p1)
+
+    def test_answer_only_goes_to_llm_not_agent(self):
+        reply = FakeReply(text="今天晴天哦")
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=self.answer_only_miss()), reply=reply, agent=agent
+        ).process("今天天气怎么样")
+        self.assertEqual(agent.miss_calls, [])
+        self.assertEqual(len(reply.calls), 1)
+        self.assertIsNone(reply.calls[0]["memory"])
+        self.assertEqual(result.route_reason, "preroute_answer_only")
+        self.assertFalse(result.used_agent)
+
+    def test_answer_only_low_prob_still_agent(self):
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=self.answer_only_miss(kind_p1=0.6)), reply=FakeReply(), agent=agent
+        ).process("今天天气怎么样")
+        self.assertEqual(len(agent.miss_calls), 1)  # 0.6 < 0.75 高门槛
+        self.assertEqual(result.route_reason, "索引为空")
+
+    def test_action_word_vetoes_preroute(self):
+        # 关键回归：动作请求就算被 Laya 判成 answer_only 也必须走 agent（一票否决）
+        reply = FakeReply()
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=self.answer_only_miss()), reply=reply, agent=agent
+        ).process("帮我挥挥手")
+        self.assertEqual(len(agent.miss_calls), 1)      # 走了 agent
+        self.assertEqual(reply.calls, [])               # LLM 直答一次都没被调
+        self.assertFalse(result.hit)
+        self.assertTrue(result.used_agent)
+        self.assertEqual(result.route_reason, "索引为空")
+
+    def test_kind_action_goes_to_agent(self):
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=miss_route(kind="action", kind_p1=0.9)), reply=FakeReply(), agent=agent
+        ).process("往前走")
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertTrue(result.used_agent)
+
+    def test_kind_remember_goes_to_agent(self):
+        agent = FakeAgent()
+        self.pipeline(
+            laya=FakeLaya(route_result=miss_route(kind="remember", kind_p1=0.9)), reply=FakeReply(), agent=agent
+        ).process("记住我喜欢吃苹果")
+        self.assertEqual(len(agent.miss_calls), 1)
+
+    def test_kind_other_goes_to_agent(self):
+        agent = FakeAgent()
+        self.pipeline(
+            laya=FakeLaya(route_result=miss_route(kind="other", kind_p1=0.9)), reply=FakeReply(), agent=agent
+        ).process("我们刚才聊到哪了")
+        self.assertEqual(len(agent.miss_calls), 1)
+
+    def test_use_preroute_false_always_agent(self):
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=self.answer_only_miss()), reply=FakeReply(), agent=agent,
+            config={"laya": {"use_preroute": False}},
+        ).process("今天天气怎么样")
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertTrue(result.used_agent)
+
+    def test_force_agent_beats_preroute(self):
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=self.answer_only_miss()), reply=FakeReply(), agent=agent
+        ).process("今天天气怎么样", force_agent=True)
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertTrue(result.used_agent)
+
+    def test_laya_unavailable_still_agent_no_raise(self):
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(error=LayaError("refused")), reply=FakeReply(), agent=agent
+        ).process("今天天气怎么样")
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertEqual(result.route_reason, "laya_unavailable")
 
 
 if __name__ == "__main__":

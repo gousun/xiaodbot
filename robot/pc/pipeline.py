@@ -100,6 +100,15 @@ def _to_iso(value: Any) -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+# 0033 (③)：前置分流的一票否决词表——文本命中任一词就不许走便宜直答
+#（动作请求被当寒暄 → 机器人只回话不做动作，比 MISS 危险）
+PREROUTE_ACTION_CUES: tuple[str, ...] = (
+    "挥手", "挥挥", "招招", "招手", "前进", "往前", "后退", "往后",
+    "左转", "右转", "转圈", "停下", "抬手", "抬头", "点头", "摇头",
+    "伸手", "举起", "外展",
+)
+
+
 class ProcessingPipeline:
     """总装：路由 -> 回复/agent -> 下发包 + hit_log（设计 §4.5/§6/§7/§8）。"""
 
@@ -216,11 +225,28 @@ class ProcessingPipeline:
             trace = list(route.trace or [])
             route_reason = route.reason or ""
             need_agent = bool(force_agent or route.need_agent)
-            # 0027 (⑤)：寒暄判断已按用户要求撤销——MISS 一律走 agent（0019 之前的语义）
+            # 0033 (③)：Laya 前置分流——fail-safe，默认走 agent。四条同时成立才走
+            # 便宜直答：use_preroute 开、kind=answer_only、置信度达标、无动作词、非强制。
+            #（R3 教训：Laya 判别方向可能反，必须有正面证据 + 动作词一票否决。）
+            use_answer_only = (
+                bool(self._config["laya"].get("use_preroute", True))
+                and route.kind == "answer_only"
+                and route.kind_p1 >= float(self._config["laya"].get("preroute_min_prob", 0.75))
+                and not any(word in str(text or "") for word in PREROUTE_ACTION_CUES)
+                and not force_agent
+            )
             outcome = "miss"
-            used_agent = True
-            agent_result = self._ensure_agent().handle_miss(text, history=history)
-            reply_text, action, expression, memory_id, route_path = _take_agent_result(agent_result)
+            if use_answer_only:
+                route_reason = "preroute_answer_only"
+                used_agent = False
+                history_arg = history if history is not None else self._recent_history(user_turn_id)
+                reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
+                    text, memory=None, history=history_arg
+                )
+            else:
+                used_agent = True
+                agent_result = self._ensure_agent().handle_miss(text, history=history)
+                reply_text, action, expression, memory_id, route_path = _take_agent_result(agent_result)
 
         ended = self._clock()
         latency_ms = int((ended - started) * 1000)
