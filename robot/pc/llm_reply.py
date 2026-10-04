@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import threading
 from typing import Any, Mapping, Sequence
 
@@ -327,3 +328,109 @@ def _fallback_text(memory: Mapping[str, Any] | None) -> str:
         if reply_text:
             return reply_text
     return DEFAULT_FALLBACK
+
+
+def _fallback_text(memory: Mapping[str, Any] | None) -> str:
+    if isinstance(memory, Mapping):
+        reply_text = _clean_str(memory.get("reply_text"))
+        if reply_text:
+            return reply_text
+    return DEFAULT_FALLBACK
+
+
+# --- 0039 C：LLM 精排（三层召回的第 3 层） -----------------------------------
+
+def build_judge_prompt(text: str, candidates: Sequence[Mapping[str, Any]]) -> str:
+    """精排 prompt：编号候选列表 + 用户原话（纯函数，便于测试断言）。"""
+    lines = [f"用户说：「{text}」。下面哪一条记忆和它是同一个意思？只回答编号，都不像就回答 none。"]
+    for position, candidate in enumerate(candidates, start=1):
+        if not isinstance(candidate, Mapping):
+            continue
+        title = _clean_str(candidate.get("title")) or "（无）"
+        keywords = _memory_keywords(candidate.get("keywords"))
+        reply = _clean_str(candidate.get("reply_text"))[:20]
+        parts = [f"{position}. 标题：{title}"]
+        if keywords:
+            parts.append(f"关键词：{keywords}")
+        if reply:
+            parts.append(f"回复：{reply}")
+        lines.append(" | ".join(parts))
+    return "\n".join(lines)
+
+
+async def _collect_stream(client: Any, prompt: str) -> str:
+    chunks: list[str] = []
+    async for delta in client.stream_chat(prompt):
+        if delta:
+            chunks.append(delta)
+    return "".join(chunks)
+
+
+def _run_async_sync(coro_factory: Any) -> Any:
+    """``asyncio.run`` when no loop is running, else a worker thread with its
+    own loop（与 :meth:`ReplyGenerator.generate_sync` 同款模式）."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro_factory())
+    outcome: dict[str, Any] = {}
+
+    def _runner() -> None:
+        try:
+            outcome["value"] = asyncio.run(coro_factory())
+        except BaseException as exc:  # noqa: BLE001 - 回调用方线程重抛
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=_runner, daemon=True)
+    thread.start()
+    thread.join()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
+def judge_same_intent(
+    text: str,
+    candidates: Sequence[Mapping[str, Any]],
+    *,
+    base_url: str = "",
+    api_key: str = "",
+    model: str = "",
+    timeout: float = 8.0,
+    _client: Any = None,
+) -> dict[str, Any]:
+    """0039 C：LLM 精排——在初筛候选里挑与输入同义的一条；**绝不抛**。
+
+    用普通 LLM（thinking 关闭）发一次短请求；候选列表为空不调模型。
+    返回 ``{"index": int | None, "raw": "<模型原话前 50 字>"}``：
+    回答编号且落在候选范围内 → index 指向该候选（0 起）；回答 none / 乱码 /
+    超时 / 异常 → index=None。``_client`` 为测试注入点（duck-typed 流式客户端）。"""
+    if not candidates:
+        return {"index": None, "raw": ""}
+    prompt = build_judge_prompt(text, candidates)
+    client = _client
+    if client is None:
+        client = CloudLLM(
+            base_url=base_url or DEFAULT_BASE_URL,
+            api_key=api_key,
+            model=model or DEFAULT_MODEL,
+            temperature=0.0,
+            max_tokens=None,
+            system_prompt="你是意图判别器。只回答候选的编号（如 1、2），都不像就只回答 none。",
+            thinking="disabled",  # 精排要快（1~2s），绝不开思考
+            timeout=timeout,
+        )
+    try:
+        raw = _run_async_sync(lambda: _collect_stream(client, prompt))
+    except Exception:  # noqa: BLE001 - 超时/网络异常 → 判不出，绝不抛
+        return {"index": None, "raw": ""}
+    raw_text = str(raw or "").strip()
+    head = raw_text[:50]
+    if "none" in raw_text.lower() or "都不像" in raw_text:
+        return {"index": None, "raw": head}
+    match = re.search(r"\d+", raw_text)
+    if match:
+        index = int(match.group()) - 1
+        if 0 <= index < len(candidates):
+            return {"index": index, "raw": head}
+    return {"index": None, "raw": head}

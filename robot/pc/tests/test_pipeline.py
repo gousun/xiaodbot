@@ -844,5 +844,121 @@ class TestExactMatchFirst(PipelineTestCase):
         self.assertTrue(result.used_agent)
 
 
+# ---- 0039：三层召回的第 2/3 层（Laya 初筛召回 + LLM 精排） ----
+
+class FakeSemanticLaya:
+    """带 shortlist_memories 的 Laya 替身；route_text 记录调用次数。"""
+
+    def __init__(self, shortlist=None, route_result=None) -> None:
+        self._shortlist = list(shortlist or [])
+        self.route_result = route_result
+        self.shortlist_calls: list[dict] = []
+        self.route_calls = 0
+
+    def shortlist_memories(self, text, store, *, k=3, min_score=0.45):
+        self.shortlist_calls.append({"text": text, "k": k, "min_score": min_score})
+        return list(self._shortlist)
+
+    def route_text(self, text, store, config=None):
+        self.route_calls += 1
+        return self.route_result
+
+
+class TestSemanticRecall(PipelineTestCase):
+    def semantic_memory(self) -> dict:
+        # 0039 修复：原来用的是合成假记忆（id=42），库里并不存在，
+        # 导致 get_memory(42) 返回 None。改为在库里建一条**真实**记忆并返回它。
+        self.store.ensure_path(["motion"])
+        mid = self.store.create_memory(
+            "motion", "向前走", reply_text="好，我往前走", keywords="向前走,往前走",
+        )
+        return self.store.get_memory(mid)
+
+    def test_high_score_hits_without_agent(self):
+        memory = self.semantic_memory()
+        laya = FakeSemanticLaya(
+            shortlist=[{"memory": memory, "score": 0.9}],
+            route_result=miss_route(),
+        )
+        agent = FakeAgent()
+        result = self.pipeline(laya=laya, agent=agent).process("往前挪一点")
+        self.assertTrue(result.hit)
+        self.assertFalse(result.used_agent)
+        self.assertEqual(agent.miss_calls, [])
+        self.assertEqual(laya.route_calls, 0)  # 连 Laya 路由都没走
+        self.assertEqual(result.route_reason, "语义召回直接命中")
+        self.assertEqual(result.memory_id, memory["id"])  # 0039 修复：不再硬编码假 id 42
+
+    def test_high_score_skips_llm_judge(self):
+        laya = FakeSemanticLaya(
+            shortlist=[{"memory": self.semantic_memory(), "score": 0.9}],
+            route_result=miss_route(),
+        )
+        with mock.patch("pipeline.judge_same_intent") as fake_judge:
+            self.pipeline(laya=laya).process("往前挪一点")
+        self.assertEqual(fake_judge.call_count, 0)  # top1 达标 → 不调 LLM 精排
+
+    def test_low_score_llm_pick_hits(self):
+        laya = FakeSemanticLaya(
+            shortlist=[{"memory": self.semantic_memory(), "score": 0.6}],
+            route_result=miss_route(),
+        )
+        agent = FakeAgent()
+        with mock.patch("pipeline.judge_same_intent", return_value={"index": 0, "raw": "1"}):
+            result = self.pipeline(laya=laya, agent=agent).process("往前挪一点")
+        self.assertTrue(result.hit)
+        self.assertEqual(result.route_reason, "LLM 精排命中")
+        self.assertFalse(result.used_agent)
+        self.assertEqual(agent.miss_calls, [])
+
+    def test_llm_none_falls_through_to_agent(self):
+        laya = FakeSemanticLaya(
+            shortlist=[{"memory": self.semantic_memory(), "score": 0.6}],
+            route_result=miss_route(),
+        )
+        agent = FakeAgent()
+        with mock.patch("pipeline.judge_same_intent", return_value={"index": None, "raw": "none"}):
+            result = self.pipeline(laya=laya, agent=agent).process("往前挪一点")
+        self.assertFalse(result.hit)
+        self.assertEqual(len(agent.miss_calls), 1)   # 照旧走 agent
+        self.assertEqual(laya.route_calls, 1)        # Laya 路由也照常
+
+    def test_semantic_disabled_skips_both_layers(self):
+        laya = FakeSemanticLaya(
+            shortlist=[{"memory": self.semantic_memory(), "score": 0.9}],
+            route_result=miss_route(),
+        )
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=laya, agent=agent, config={"memory": {"semantic_recall_enabled": False}}
+        ).process("往前挪一点")
+        self.assertEqual(laya.shortlist_calls, [])   # 两层都不走
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertFalse(result.hit)
+
+    def test_force_agent_skips_semantic_layers(self):
+        laya = FakeSemanticLaya(
+            shortlist=[{"memory": self.semantic_memory(), "score": 0.9}],
+            route_result=miss_route(),
+        )
+        agent = FakeAgent()
+        result = self.pipeline(laya=laya, agent=agent).process("往前挪一点", force_agent=True)
+        self.assertEqual(laya.shortlist_calls, [])
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertTrue(result.used_agent)
+
+    def test_semantic_hit_touches_count_and_writes_log(self):
+        memory = self.semantic_memory()
+        laya = FakeSemanticLaya(
+            shortlist=[{"memory": memory, "score": 0.9}],
+            route_result=miss_route(),
+        )
+        self.pipeline(laya=laya).process("往前挪一点")
+        self.assertEqual(self.store.get_memory(memory["id"])["hit_count"], 1)  # hit_count 自增
+        row = self.store.recent_hits()[0]
+        self.assertEqual(row["outcome"], "hit")
+        self.assertIn("语义召回直接命中", row["detail"])
+
+
 if __name__ == "__main__":
     unittest.main()

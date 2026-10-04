@@ -64,7 +64,11 @@
   },
   "memory": {
     "db_path": "memory.db",
-    "exact_match_enabled": true
+    "exact_match_enabled": true,
+    "semantic_recall_enabled": true,
+    "semantic_top_k": 3,
+    "semantic_hit_score": 0.86,
+    "semantic_min_score": 0.45
   },
   "ui": {
     "host": "127.0.0.1",

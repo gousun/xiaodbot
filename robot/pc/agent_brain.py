@@ -58,10 +58,20 @@ AGENT_SYSTEM_PROMPT = (
     "不确定索引路径时才调 list_index_tree（树小不用先探查）；"
     "建完记忆/给完回复就立刻 finish。建记忆优先用 remember（一次调用完成建索引+写记忆）。"
 )
+# 0038：keywords 覆盖要求（miss/organize prompt 与工具描述共用，避免漂移）。
+# 确定性匹配按「输入包含 keyword 子串」命中——keywords 越全命中率越高。
+KEYWORDS_GUIDE = (
+    "写 keywords 时必须覆盖用户可能的多种说法：至少 5~8 个、用英文逗号分隔；"
+    "必须包含用户原话本身、去掉修饰语的核心动词短语、同义说法、口语变体；"
+    "每个 keyword 长度 ≥ 2（单字会被匹配忽略），不要写标点、不要写整句长句"
+    "（匹配按子串进行，长句反而匹配不到）；例如用户说「跟我转个圈」→ keywords 写 "
+    "转个圈,转圈,转一圈,旋转,转一下,原地转圈；用户说「往前走」→ keywords 写 "
+    "往前走,向前走,前进,往前,向前,往前走一点。"
+)
 TRIGGER_INSTRUCTIONS: dict[str, str] = {
-    "miss": "用户刚才的话没有命中任何记忆。请判断是否值得建新记忆：值得就先用 find_similar_memories 查重——已有相似度 ≥ 0.75 的记忆就 update_memory 更新它（补 keywords/notes/更好的 reply_text），不要新建；没有相似记忆才建记忆：**优先用 remember 一步完成建索引+写记忆**（不要拆成 create_index_node+create_memory 两步），需要单独建索引用 create_index_node；建索引节点时必须同时给出 description（空描述会让路由失败），且 description 要写明区别——与已有兄弟节点语义接近时，必须写清什么时候选它、不选谁；description 里还要给出 2~4 个用户可能说的例子（如：用户说 往前走 / 前进 / 再走一次 时选这个）。收尾**必须**调用 finish：reply_text 写「你要直接对用户说的那句话」（口语、50 字以内、不要提记忆/索引/工具这些内部词），summary 写你做了什么改动。",
-    "idle": "现在是空闲整理时间。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述（description 不能留空，新建索引节点也必须同时给 description，否则路由会失败）、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
-    "manual": "用户手动触发了整理。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述（description 不能留空，新建索引节点也必须同时给 description，否则路由会失败）、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
+    "miss": "用户刚才的话没有命中任何记忆。请判断是否值得建新记忆：值得就先用 find_similar_memories 查重——已有相似度 ≥ 0.75 的记忆就 update_memory 更新它（补 keywords/notes/更好的 reply_text），不要新建；没有相似记忆才建记忆：**优先用 remember 一步完成建索引+写记忆**（不要拆成 create_index_node+create_memory 两步），需要单独建索引用 create_index_node；建索引节点时必须同时给出 description（空描述会让路由失败），且 description 要写明区别——与已有兄弟节点语义接近时，必须写清什么时候选它、不选谁；description 里还要给出 2~4 个用户可能说的例子（如：用户说 往前走 / 前进 / 再走一次 时选这个）。" + KEYWORDS_GUIDE + "收尾**必须**调用 finish：reply_text 写「你要直接对用户说的那句话」（口语、50 字以内、不要提记忆/索引/工具这些内部词），summary 写你做了什么改动。",
+    "idle": "现在是空闲整理时间。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述（description 不能留空，新建索引节点也必须同时给 description，否则路由会失败）、给缺 keywords 的记忆补关键词——" + KEYWORDS_GUIDE + "删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
+    "manual": "用户手动触发了整理。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述（description 不能留空，新建索引节点也必须同时给 description，否则路由会失败）、给缺 keywords 的记忆补关键词——" + KEYWORDS_GUIDE + "删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
     "regenerate": "上一次生成的动作被用户拒绝了。请用 build_action 生成一个与上次明显不同的动作，用 build_expression 换一个相配的表情，并给出新的简短回复。",
 }
 
@@ -233,7 +243,9 @@ AGENT_TOOLS: list[dict] = [
                             "description": "给路由用的中文描述（要能区分兄弟节点）；节点已存在可省略"},
             "title": {"type": "string"},
             "reply_text": {"type": "string", "description": "可复用的回复"},
-            "keywords": {"type": "string", "description": "逗号分隔关键词"},
+            "keywords": {"type": "string",
+                         "description": "逗号分隔的关键词，至少 5~8 个：用户原话、核心动词短语、同义说法、口语变体；"
+                                        "每个长度 ≥ 2，不要标点与整句（例：转个圈,转圈,转一圈,旋转,转一下,原地转圈）"},
             "action": {"type": ["string", "object"],
                        "description": "内置动作名（如 \"wave\"）、{\"name\": \"wave\"} 简写或完整 ActionSpec；可省略（记忆不一定有动作）"},
             "expression": {"type": ["string", "object"],
@@ -288,7 +300,9 @@ AGENT_TOOLS: list[dict] = [
             "index_path": {"type": "string", "description": "已存在的索引路径"},
             "title": {"type": "string"},
             "reply_text": {"type": "string", "description": "可复用的回复"},
-            "keywords": {"type": "string", "description": "逗号分隔关键词"},
+            "keywords": {"type": "string",
+                         "description": "逗号分隔的关键词，至少 5~8 个：用户原话、核心动词短语、同义说法、口语变体；"
+                                        "每个长度 ≥ 2，不要标点与整句（例：转个圈,转圈,转一圈,旋转,转一下,原地转圈）"},
             "action": {"type": "object", "description": "ActionSpec，可省略（记忆不一定有动作）"},
             "expression": {"type": ["string", "object"],
                            "description": "表情：内置表情名（happy/sad/angry/sleepy 等）或完整 expression spec；省略＝无表情"},
@@ -303,7 +317,9 @@ AGENT_TOOLS: list[dict] = [
         {
             "memory_id": {"type": "integer"},
             "title": {"type": "string"},
-            "keywords": {"type": "string"},
+            "keywords": {"type": "string",
+                         "description": "逗号分隔的关键词，至少 5~8 个：用户原话、核心动词短语、同义说法、口语变体；"
+                                        "每个长度 ≥ 2，不要标点与整句（例：转个圈,转圈,转一圈,旋转,转一下,原地转圈）"},
             "reply_text": {"type": "string"},
             "action": {"type": "object", "description": "ActionSpec 或 null（清除动作）"},
             "expression": {"type": ["string", "object", "null"],

@@ -345,5 +345,75 @@ class TestLoadReplyConfig(unittest.TestCase):
         self.assertEqual(cfg["model"], "direct")
 
 
+# ---- 0039 C：LLM 精排（judge_same_intent） ----
+
+from llm_reply import judge_same_intent  # noqa: E402 - 0039 新增接口
+
+
+class _JudgeClient:
+    """duck-typed 流式客户端：stream_chat 吐一个预置回复（或抛错）。"""
+
+    def __init__(self, reply: str | None = None, error: bool = False) -> None:
+        self.reply = reply
+        self.error = error
+        self.prompts: list[str] = []
+
+    def stream_chat(self, prompt: str):
+        self.prompts.append(prompt)
+
+        async def _gen():
+            if self.error:
+                raise RuntimeError("boom")
+            yield self.reply or ""
+
+        return _gen()
+
+
+class TestJudgeSameIntent(unittest.TestCase):
+    CANDIDATES = [
+        {"title": "向前走", "keywords": "向前走,往前走", "reply_text": "好，我往前走"},
+        {"title": "转个圈", "keywords": "转圈,旋转", "reply_text": "好，转一圈给你看"},
+    ]
+
+    def test_parses_number_to_index(self):
+        client = _JudgeClient(reply="2")
+        result = judge_same_intent("转个圈", self.CANDIDATES, _client=client)
+        self.assertEqual(result["index"], 1)  # 编号 2 → 下标 1
+        self.assertEqual(result["raw"], "2")
+
+    def test_none_answer_returns_none_index(self):
+        client = _JudgeClient(reply="none")
+        result = judge_same_intent("今天天气怎么样", self.CANDIDATES, _client=client)
+        self.assertIsNone(result["index"])
+        self.assertEqual(result["raw"], "none")
+
+    def test_garbage_and_exception_return_none_index(self):
+        garbage = _JudgeClient(reply="呃……这个嘛")
+        result = judge_same_intent("你好", self.CANDIDATES, _client=garbage)
+        self.assertIsNone(result["index"])
+        exploding = _JudgeClient(error=True)
+        result = judge_same_intent("你好", self.CANDIDATES, _client=exploding)
+        self.assertIsNone(result["index"])  # 异常 → 判不出，绝不抛
+
+    def test_empty_candidates_skips_model(self):
+        client = _JudgeClient(reply="1")
+        result = judge_same_intent("你好", [], _client=client)
+        self.assertIsNone(result["index"])
+        self.assertEqual(client.prompts, [])  # 没调模型
+
+    def test_prompt_contains_text_and_candidate_titles(self):
+        client = _JudgeClient(reply="1")
+        judge_same_intent("向前走", self.CANDIDATES, _client=client)
+        prompt = client.prompts[0]
+        self.assertIn("向前走", prompt)          # 用户原话
+        self.assertIn("转个圈", prompt)          # 候选标题
+        self.assertIn("向前走,往前走", prompt)   # 候选关键词
+
+    def test_out_of_range_number_is_none(self):
+        client = _JudgeClient(reply="9")
+        result = judge_same_intent("你好", self.CANDIDATES, _client=client)
+        self.assertIsNone(result["index"])  # 编号超出候选范围 → 判不出
+
+
 if __name__ == "__main__":
     unittest.main()

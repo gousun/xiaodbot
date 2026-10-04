@@ -33,7 +33,7 @@ import expression_model
 import protocol
 from agent_brain import AgentBrain, normalize_idle_interval, should_run_idle
 from laya_client import LayaClient, LayaError
-from llm_reply import ReplyGenerator
+from llm_reply import ReplyGenerator, judge_same_intent
 from memory_store import MemoryStore
 
 log = logging.getLogger("xiaozhi.pipeline")
@@ -82,6 +82,11 @@ def _normalize_config(raw: Mapping[str, Any] | None) -> dict:
     agent.setdefault("idle_interval_sec", DEFAULT_IDLE_INTERVAL_SEC)
     memory = dict(raw.get("memory") or {})
     memory.setdefault("exact_match_enabled", True)  # 0037：确定性记忆匹配默认开
+    # 0039：三层召回的第 2/3 层（Laya 初筛召回 + LLM 精排）
+    memory.setdefault("semantic_recall_enabled", True)
+    memory.setdefault("semantic_top_k", 3)
+    memory.setdefault("semantic_hit_score", 0.86)
+    memory.setdefault("semantic_min_score", 0.45)
     return {
         "laya": laya,
         "agent": agent,
@@ -178,8 +183,8 @@ class ProcessingPipeline:
         route_reason = ""
         outcome: str
 
-        # 0037：确定性记忆匹配优先——同一句话/近义说法直接复用记忆，不进概率路由、
-        # 不调 Laya、不调 agent。force_agent、开关关闭、命中 need_agent 记忆时跳过。
+        # 0037：确定性匹配优先（第 1 层）；0039：未命中走三层召回的第 2/3 层
+        #（Laya 初筛召回 → LLM 精排）。force_agent、开关关闭、need_agent 记忆时跳过。
         exact_match: dict[str, Any] | None = None
         if not force_agent and self._config["memory"].get("exact_match_enabled", True):
             exact_match = self._store.match_memory_exact(text)
@@ -188,21 +193,29 @@ class ProcessingPipeline:
             and not (exact_match["memory"] or {}).get("need_agent")
         )
 
+        recall_memory: dict[str, Any] | None = None
+        recall_reason = ""
+        if exact_hit:
+            recall_memory = exact_match["memory"]
+            recall_reason = "确定性匹配：{}={}".format(exact_match["source"], exact_match["matched"])
+        elif not force_agent and self._config["memory"].get("semantic_recall_enabled", True):
+            recall_memory, recall_reason = self._semantic_recall(text)
+
         route = None
-        if not exact_hit:
+        if recall_memory is None:
             try:
                 route = self._ensure_laya().route_text(text, self._store, config=self._config["laya"])
             except LayaError as exc:
                 log.warning("laya unavailable, degrading: %s", exc)
 
-        if exact_hit:
-            memory = exact_match["memory"]
+        if recall_memory is not None:
+            memory = recall_memory
             memory_id = memory.get("id")
             route_path = memory.get("index_path")
             hit = True
             outcome = "hit"
             used_agent = False
-            route_reason = "确定性匹配：{}={}".format(exact_match["source"], exact_match["matched"])
+            route_reason = recall_reason
             history_arg = history if history is not None else self._recent_history(user_turn_id)
             reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
                 text, memory=memory, history=history_arg
@@ -210,7 +223,7 @@ class ProcessingPipeline:
             action = memory.get("action")
             expression = memory.get("expression")
             try:
-                self._store.touch_memory(memory_id)  # 0037：命中累加 hit_count
+                self._store.touch_memory(memory_id)  # 命中累加 hit_count
             except Exception:  # noqa: BLE001 - 自增失败不影响回复
                 log.exception("failed to touch memory %s", memory_id)
         elif route is None:
@@ -503,6 +516,50 @@ class ProcessingPipeline:
             patch["reply_text"] = reply_text
         self._store.update_memory(memory_id, **patch)
         return memory_id, outcome
+
+    def _semantic_recall(self, text: str) -> tuple[dict[str, Any] | None, str]:
+        """0039：三层召回的第 2/3 层。返回 ``(记忆, 命中原因)``；都不中 → ``(None, "")``。
+
+        第 2 层：Laya 初筛召回（``shortlist_memories``，embedding 优先、Dice 兜底）——
+        top1 分数达到 ``memory.semantic_hit_score``（默认 0.86）直接命中；
+        第 3 层：否则把候选交给普通 LLM 精排（:func:`llm_reply.judge_same_intent`），
+        选中某条即命中，none/判不出 → 交回后续 Laya 路由。**永不抛**。"""
+        try:
+            laya = self._ensure_laya()
+            shortlist = getattr(laya, "shortlist_memories", None)
+            if not callable(shortlist):
+                return None, ""  # 测试替身/旧客户端没实现该方法 → 跳过该层
+            candidates = shortlist(
+                text,
+                self._store,
+                k=int(self._config["memory"].get("semantic_top_k", 3)),
+                min_score=float(self._config["memory"].get("semantic_min_score", 0.45)),
+            ) or []
+            if not candidates:
+                return None, ""
+            top = candidates[0]
+            if top.get("score", 0.0) >= float(self._config["memory"].get("semantic_hit_score", 0.86)):
+                memory = top.get("memory")
+                if isinstance(memory, dict):
+                    return memory, "语义召回直接命中"
+                return None, ""
+            llm_cfg = self._config.get("llm") or {}
+            judged = judge_same_intent(
+                text,
+                [item.get("memory") for item in candidates if isinstance(item, dict)],
+                base_url=str(llm_cfg.get("base_url") or ""),
+                api_key=str(llm_cfg.get("api_key") or ""),
+                model=str(llm_cfg.get("model") or ""),
+                timeout=float(llm_cfg.get("timeout") or 8.0),
+            )
+            index = judged.get("index")
+            if isinstance(index, int) and 0 <= index < len(candidates):
+                memory = candidates[index].get("memory")
+                if isinstance(memory, dict):
+                    return memory, "LLM 精排命中"
+            return None, ""
+        except Exception:  # noqa: BLE001 - 召回层绝不影响主链路
+            return None, ""
 
     # --- stats --------------------------------------------------------------------
 

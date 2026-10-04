@@ -1115,5 +1115,57 @@ class TestDescriptionExamplesRequired(AgentTestCase):
         self.assertIn("用户可能说的例子", fake.calls[0][0]["content"])
 
 
+# ---- 0038：keywords 覆盖要求（prompt 与工具描述） ----
+
+class TestKeywordsGuidance(AgentTestCase):
+    def test_miss_prompt_requires_quantity_and_coverage(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.handle_miss("你好")
+        prompt = fake.calls[0][0]["content"]
+        self.assertIn("5~8", prompt)
+        self.assertIn("英文逗号", prompt)
+        self.assertIn("同义说法", prompt)
+        self.assertIn("口语变体", prompt)
+
+    def test_miss_prompt_has_keyword_examples(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.handle_miss("你好")
+        prompt = fake.calls[0][0]["content"]
+        self.assertIn("转个圈", prompt)
+        self.assertIn("往前走", prompt)
+
+    def test_miss_prompt_rules_against_single_char_and_punctuation(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.handle_miss("你好")
+        prompt = fake.calls[0][0]["content"]
+        self.assertIn("长度 ≥ 2", prompt)
+        self.assertIn("不要写标点", prompt)
+
+    def test_organize_prompt_has_keywords_guidance(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.organize(trigger="idle")
+        prompt = fake.calls[0][0]["content"]
+        self.assertIn("5~8", prompt)
+        self.assertIn("口语变体", prompt)
+
+    def test_tool_descriptions_require_keyword_coverage(self):
+        for name in ("remember", "create_memory", "update_memory"):
+            tool = next(t for t in AGENT_TOOLS if t["function"]["name"] == name)
+            description = tool["function"]["parameters"]["properties"]["keywords"]["description"]
+            self.assertIn("同义说法", description, name)
+            self.assertIn("5~8", description, name)
+
+    def test_tool_schema_names_unchanged(self):
+        self.assertEqual(
+            {t["function"]["name"] for t in AGENT_TOOLS},
+            {
+                "list_index_tree", "remember", "search_memory", "find_similar_memories",
+                "get_index_node", "create_index_node", "update_index_node", "create_memory",
+                "update_memory", "delete_memory", "merge_memories", "build_action",
+                "build_expression", "finish",
+            },
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

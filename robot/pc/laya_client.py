@@ -420,6 +420,95 @@ class LayaClient:
                 return None  # 判不出来 → 容错放行
         return same_prob
 
+    # --- 0039 B：语义初筛召回（三层召回的第 2 层） -------------------------
+
+    def shortlist_memories(
+        self, text: str, store: Any, *, k: int = 3, min_score: float = 0.45
+    ) -> list[dict[str, Any]]:
+        """0039 B：语义初筛召回——全库记忆里挑与输入最相似的前 k 条。
+
+        每条记忆的对比文本 = keywords + title + reply_text（归一化）。优先用
+        ``/embed``（Laya 自己的编码器）算余弦相似度；**服务不可用/端点不存在/
+        返回不合法时自动退回字符 2-gram Dice 系数**（纯 Python，见
+        :func:`_dice_ratio`）。过滤 ``score < min_score``，按分数降序取前 k。
+        返回 ``[{"memory": {...}, "score": float}]``；纯读、绝不抛（内部异常
+        返回空列表）。"""
+        try:
+            normalized_input = _normalize_for_overlap(text)
+            if not normalized_input:
+                return []
+            candidates: list[dict[str, Any]] = []
+            for memory in self._iter_all_memories(store):
+                raw_compare = " ".join(filter(None, (
+                    str(memory.get("keywords") or ""),
+                    str(memory.get("title") or ""),
+                    str(memory.get("reply_text") or ""),
+                )))
+                compare = _normalize_for_overlap(raw_compare)
+                if compare:
+                    # 0039 修复：把 keywords 逐条拆开、和 title / reply_text 一起作为
+                    # **独立字段**参与相似度，最终取各字段的**最大值**。
+                    # 只比对拼接后的整段文本会被长文本稀释：
+                    # 「往前走」vs「往前跳,往前跳,往前跳」的 Dice 会从 0.5 掉到 0.45 以下，
+                    # 导致本该召回的近义说法直接丢候选。
+                    fields: list[str] = []
+                    for keyword in str(memory.get("keywords") or "").split(","):
+                        normalized_keyword = _normalize_for_overlap(keyword)
+                        if normalized_keyword:
+                            fields.append(normalized_keyword)
+                    for extra in (memory.get("title"), memory.get("reply_text")):
+                        normalized_extra = _normalize_for_overlap(str(extra or ""))
+                        if normalized_extra:
+                            fields.append(normalized_extra)
+                    candidates.append({
+                        "memory": memory,
+                        "raw": raw_compare,
+                        "norm": compare,
+                        "fields": fields or [compare],
+                    })
+            if not candidates:
+                return []
+            # 优先 embedding（raw 文本语义最好）；不可用 → 退回 2-gram Dice
+            vectors = self._embed_texts([text] + [item["raw"] for item in candidates])
+            scored: list[dict[str, Any]] = []
+            for index, item in enumerate(candidates):
+                if vectors is not None:
+                    score = _cosine(vectors[0], vectors[index + 1])
+                else:
+                    score = max(
+                        (_dice_ratio(normalized_input, field) for field in item.get("fields") or [item["norm"]]),
+                        default=0.0,
+                    )
+                score = min(1.0, max(0.0, score))
+                if score >= min_score:
+                    scored.append({"memory": item["memory"], "score": round(score, 4)})
+            scored.sort(key=lambda item: item["score"], reverse=True)
+            return scored[: max(0, int(k))]
+        except Exception:  # noqa: BLE001 - 召回失败不能影响主链路
+            return []
+
+    def _iter_all_memories(self, store: Any) -> list[dict[str, Any]]:
+        """全库记忆（store 没有"列全部"接口 → 按索引路径逐个取，按 id 去重）。"""
+        memories: dict[int, dict[str, Any]] = {}
+        for path in store.all_paths() or []:
+            for memory in store.find_memories(path) or []:
+                memories[memory["id"]] = memory
+        return list(memories.values())
+
+    def _embed_texts(self, texts: list[str]) -> list[list[float]] | None:
+        """``POST /embed``；服务不可用/返回不合法 → None（调用方退回 Dice）。"""
+        try:
+            body = json.dumps({"texts": texts}, ensure_ascii=False).encode("utf-8")
+            data = self._request("POST", "/embed", body=body)
+        except Exception:  # noqa: BLE001 - 任何失败都走本地兜底
+            return None
+        vectors = data.get("vectors")
+        if not isinstance(vectors, list) or len(vectors) != len(texts):
+            return None
+        if not all(isinstance(vec, list) and vec for vec in vectors):
+            return None
+        return vectors
+
     # --- internals ---------------------------------------------------------
 
     def _request(self, method: str, path: str, body: bytes | None = None) -> dict[str, Any]:
@@ -530,6 +619,27 @@ def _overlap_ratio(a: str, b: str) -> float:
         if a_words and b_words else 0.0
     )
     return max(gram_ratio, word_ratio)
+
+
+def _dice_ratio(a: str, b: str) -> float:
+    """0039 B：字符 2-gram Dice 系数（2|A∩B| / (|A|+|B|)，0..1）——/embed
+    不可用时的本地相似度兜底。"""
+    a_grams, b_grams = _bigrams(a), _bigrams(b)
+    if not a_grams or not b_grams:
+        return 0.0
+    return 2 * len(a_grams & b_grams) / (len(a_grams) + len(b_grams))
+
+
+def _cosine(a: list, b: list) -> float:
+    """0039 B：两个等长向量的余弦相似度（0..1，负值截为 0）；形状不合法 → 0.0。"""
+    if not a or not b or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    norm_a = sum(x * x for x in a) ** 0.5
+    norm_b = sum(x * x for x in b) ** 0.5
+    if norm_a <= 0 or norm_b <= 0:
+        return 0.0
+    return max(0.0, min(1.0, dot / (norm_a * norm_b)))
 
 
 def overlap_score(text: Any, memory: Mapping[str, Any]) -> float:

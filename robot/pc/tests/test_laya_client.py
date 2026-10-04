@@ -1240,5 +1240,78 @@ class TestTwoWayGate(StoreTestCase):
         self.assertEqual(result.path, "motion/forward")
 
 
+# ---- 0039 B：语义初筛召回（shortlist_memories） ----
+
+class TestShortlistRecall(StoreTestCase):
+    def seed_two_memories(self) -> None:
+        self.store.ensure_path("motion", description="移动指令")
+        self.store.ensure_path("motion/forward", description="向前走")
+        self.store.create_memory("motion/forward", "向前走", reply_text="好，我往前走",
+                                 keywords="向前走,往前走,前进")
+        self.store.ensure_path("greeting", description="打招呼")
+        self.store.create_memory("greeting", "问好", reply_text="你好呀")
+
+    def test_similar_ranks_above_unrelated_with_dice_fallback(self):
+        # /embed 不可用（连接拒绝）→ 自动退回 2-gram Dice，仍能排序：
+        # m1 与输入同文（dice 1.0），m2 共享「往前」一个 2-gram（dice 0.5）
+        self.store.ensure_path("motion", description="移动指令")
+        self.store.create_memory("motion", "往前走", reply_text="往前走", keywords="往前走")
+        self.store.ensure_path("play", description="玩耍")
+        self.store.create_memory("play", "往前跳", reply_text="往前跳", keywords="往前跳")
+        client = LayaClient(base_url="http://127.0.0.1:1")
+        result = client.shortlist_memories("往前走", self.store)
+        self.assertGreaterEqual(len(result), 2)  # 两条都过 min_score=0.45
+        self.assertEqual(result[0]["memory"]["title"], "往前走")
+        self.assertEqual(result[1]["memory"]["title"], "往前跳")
+        self.assertGreater(result[0]["score"], result[1]["score"])
+
+    def test_embed_available_uses_cosine(self):
+        self.seed_two_memories()
+        client = LayaClient(base_url="http://127.0.0.1:1")
+
+        # 0039 修复：候选顺序由 index_path 决定（greeting 排在 motion 前），
+        # 不能再假设第 2 个向量一定是「向前走」。改为**按文本内容**给向量，与顺序无关。
+        def fake_request(path, payload=None, **kwargs):
+            vectors = []
+            for value in list((payload or {}).get("texts") or []):
+                if "问好" in value or "你好" in value:
+                    vectors.append([0.0, 1.0])       # 与输入正交
+                else:
+                    vectors.append([1.0, 0.0])       # 向前走 / 往前走：与输入同向
+            return {"ok": True, "dim": 2, "vectors": vectors}
+
+        with mock.patch.object(client, "_request", side_effect=fake_request):
+            result = client.shortlist_memories("往前走", self.store)
+        self.assertTrue(result)
+        self.assertEqual(result[0]["memory"]["title"], "向前走")
+        self.assertGreaterEqual(result[0]["score"], 0.86)  # 余弦 ~0.998
+        self.assertTrue(all(item["memory"]["title"] != "问好" for item in result))
+
+    def test_min_score_filter(self):
+        self.seed_two_memories()
+        client = LayaClient(base_url="http://127.0.0.1:1")
+        result = client.shortlist_memories("完全无关的话题", self.store, min_score=0.9)
+        self.assertEqual(result, [])  # 都低于 0.9
+
+    def test_k_truncates(self):
+        self.store.ensure_path("fruit", description="水果")
+        for name in ("苹果", "苹果汁", "苹果树"):
+            self.store.create_memory("fruit", name, reply_text=name, keywords=name)
+        client = LayaClient(base_url="http://127.0.0.1:1")
+        result = client.shortlist_memories("苹果", self.store, k=2)
+        self.assertLessEqual(len(result), 2)  # k 截断（三条都在 0.45 以上）
+
+    def test_empty_store_returns_empty(self):
+        client = LayaClient(base_url="http://127.0.0.1:1")
+        self.assertEqual(client.shortlist_memories("苹果", self.store), [])
+
+    def test_store_error_returns_empty_not_raise(self):
+        self.store.ensure_path("greeting", description="打招呼")
+        self.store.create_memory("greeting", "问好", reply_text="你好呀")
+        client = LayaClient(base_url="http://127.0.0.1:1")
+        with mock.patch.object(self.store, "find_memories", side_effect=RuntimeError("boom")):
+            self.assertEqual(client.shortlist_memories("你好", self.store), [])  # 不抛
+
+
 if __name__ == "__main__":
     unittest.main()

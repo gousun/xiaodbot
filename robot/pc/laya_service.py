@@ -13,6 +13,10 @@ Endpoints (default ``127.0.0.1:7861``):
 * ``POST /decide`` -> ``{"ok": true, "answers": {...}, "routing": {...},
   "shortlist": {...}|null, "latency_ms": n}``; client errors answer 400,
   server errors 500, and a bad request never takes the process down.
+* ``POST /embed`` (0039) -> ``{"ok": true, "dim": n, "vectors": [[...], ...]}``;
+  embeds a list of texts with the resident encoder for semantic recall.
+  ``embed_fn`` unavailable answers ``{"ok": false, "error": ...}`` (400) and
+  the client falls back to local similarity.
 
 HARD DESIGN RULE: ``laya`` / ``torch`` must never be imported at module top
 level — only lazily inside :func:`build_router` / :func:`build_embed_fn` /
@@ -110,6 +114,35 @@ def _parse_shortlist(raw: Any) -> dict[str, Any] | None:
     return {"enabled": enabled, "k": k}
 
 
+def handle_embed(payload: dict[str, Any], embed_fn: Any) -> dict[str, Any]:
+    """Answer one ``/embed`` payload (0039); raises ``ValueError`` for client errors.
+
+    ``embed_fn`` is Laya's own encoder (built by :func:`build_embed_fn`); when
+    the service started without one this raises ``ValueError`` -> HTTP 400 with
+    ``ok: false`` and the client falls back to local similarity.  Read-only:
+    nothing touches the store or the checkpoints."""
+    if not isinstance(payload, dict):
+        raise ValueError("payload must be a JSON object")
+    texts = payload.get("texts")
+    if not isinstance(texts, list) or not texts or not all(isinstance(t, str) for t in texts):
+        raise ValueError("'texts' must be a non-empty list of strings")
+    if embed_fn is None:
+        raise ValueError("embed_fn unavailable on this service")
+    vectors = embed_fn(texts)
+    if vectors is None:
+        raise ValueError("encoder returned nothing")
+    if not isinstance(vectors, list):
+        vectors = [vectors]  # 单条模式（encoder 返回一个向量）→ 包一层
+    normalized: list[list[float]] = []
+    for vector in vectors:
+        if not isinstance(vector, (list, tuple)):
+            raise ValueError("encoder returned a non-list vector")
+        normalized.append([float(x) for x in vector])
+    if not normalized or len(set(len(v) for v in normalized)) != 1:
+        raise ValueError("encoder returned ragged or empty vectors")
+    return {"ok": True, "dim": len(normalized[0]), "vectors": normalized}
+
+
 def _predict_with_shortlist(
     state: Any,
     questions: dict[str, Any],
@@ -205,7 +238,8 @@ class LayaRequestHandler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self) -> None:  # noqa: N802 - http.server API name
-        if self.path.split("?")[0] != "/decide":
+        path = self.path.split("?")[0]
+        if path not in ("/decide", "/embed"):
             self._send_json(404, _error_body(f"unknown endpoint: {self.path}", "NotFound"))
             return
         try:
@@ -214,12 +248,15 @@ class LayaRequestHandler(BaseHTTPRequestHandler):
             self._send_json(400, _error_body(str(exc), "BadRequest"))
             return
         try:
-            result = handle_decide(payload, self.server.router, self.server.embed_fn)
+            if path == "/decide":
+                result = handle_decide(payload, self.server.router, self.server.embed_fn)
+            else:
+                result = handle_embed(payload, self.server.embed_fn)
         except ValueError as exc:  # client mistake (bad questions, unknown model...)
             self._send_json(400, _error_body(str(exc), "ValueError"))
             return
         except Exception as exc:  # never let one request take the process down
-            _log(f"/decide failed: {type(exc).__name__}: {exc}")
+            _log(f"{path} failed: {type(exc).__name__}: {exc}")
             self._send_json(500, _error_body(f"{type(exc).__name__}: {exc}", type(exc).__name__))
             return
         self._send_json(200, result)
