@@ -11,7 +11,7 @@ import tempfile
 import threading
 import unittest
 
-from memory_store import MemoryStore
+from memory_store import MemoryStore, normalize_text, similarity
 
 
 def wave_spec() -> dict:
@@ -561,6 +561,138 @@ class TestConversationTurns(StoreTestCase):
             self.store.append_turn("user", "   ")
         with self.assertRaises(ValueError):
             self.store.append_turn("user", "")
+
+
+# ---- 0024：文本归一化 / 相似度 / 查重 / 合并 ----
+
+class TestNormalizeAndSimilarity(unittest.TestCase):
+    def test_normalize_strips_punct_case_and_spaces(self):
+        self.assertEqual(normalize_text("  你好，世界！  "), "你好 世界")
+        self.assertEqual(normalize_text("Hello   World"), "hello world")
+        self.assertEqual(normalize_text("A-B_C"), "a b c")
+        self.assertEqual(normalize_text(123), "")
+
+    def test_similarity_identical_is_one(self):
+        self.assertEqual(similarity("转个圈", "转个圈"), 1.0)
+
+    def test_similarity_unrelated_is_low(self):
+        self.assertLess(similarity("转个圈", "往前走"), 0.75)
+
+    def test_similarity_close_chinese_above_threshold(self):
+        self.assertGreaterEqual(similarity("打个招呼", "打个招呼呀"), 0.75)
+
+    def test_similarity_empty_side_is_zero(self):
+        self.assertEqual(similarity("", "你好"), 0.0)
+        self.assertEqual(similarity("你好", None), 0.0)
+
+
+class TestFindSimilarMemories(StoreTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.store.create_index("greeting", "greeting", "打招呼类")
+        self.store.create_index("greeting/hello", "hello", "说你好")
+        self.store.create_index("motion", "motion", "运动类")
+        self.store.create_memory("greeting/hello", "打个招呼", reply_text="好呀，我在这")
+        self.store.create_memory("greeting/hello", "问好", reply_text="你好呀")
+        self.store.create_memory("motion", "转个圈", reply_text="好，转一圈")
+
+    def test_finds_in_same_node_including_descendants(self):
+        results = self.store.find_similar_memories("打个招呼呀", index_path="greeting")
+        self.assertTrue(results)
+        self.assertEqual(results[0]["memory"]["title"], "打个招呼")
+        self.assertGreaterEqual(results[0]["score"], 0.75)
+
+    def test_searches_whole_store_by_default(self):
+        results = self.store.find_similar_memories("转个圈圈")  # 不给 index_path → 全库
+        self.assertTrue(any(r["memory"]["title"] == "转个圈" for r in results))
+
+    def test_index_path_scopes_search(self):
+        results = self.store.find_similar_memories("转个圈圈", index_path="greeting")
+        self.assertEqual(results, [])  # 目标在 motion 子树，greeting 内无相似
+
+    def test_threshold_filters(self):
+        self.assertTrue(self.store.find_similar_memories("转个圈圈", threshold=0.3))
+        self.assertEqual(self.store.find_similar_memories("转个圈圈", threshold=0.95), [])
+
+    def test_exclude_id(self):
+        first = self.store.find_similar_memories("打个招呼呀", index_path="greeting")[0]
+        excluded = self.store.find_similar_memories(
+            "打个招呼呀", index_path="greeting", exclude_id=first["memory"]["id"]
+        )
+        self.assertNotIn(first["memory"]["id"], [r["memory"]["id"] for r in excluded])
+
+    def test_sorted_by_score_desc_and_limit(self):
+        self.store.create_memory("greeting/hello", "打个招呼呀", reply_text="打个招呼呀")
+        results = self.store.find_similar_memories("打个招呼", index_path="greeting", limit=1)
+        self.assertEqual(len(results), 1)
+        scores = [r["score"] for r in self.store.find_similar_memories("打个招呼", index_path="greeting")]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+
+    def test_invalid_index_path_raises(self):
+        with self.assertRaises(ValueError):
+            self.store.find_similar_memories("x", index_path="   ")
+
+
+class TestMergeMemories(StoreTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.store.create_index("greeting", "greeting", "打招呼类")
+        self.store.create_index("greeting/hello", "hello", "说你好")
+        self.keep_id = self.store.create_memory(
+            "greeting/hello", "打个招呼", reply_text="好呀", keywords="打招呼", action=wave_spec(),
+        )
+        self.store.touch_memory(self.keep_id)
+        self.dup_id = self.store.create_memory(
+            "greeting/hello", "打个招呼呀", reply_text="", keywords="问好,打招呼",
+            notes="来自闲聊",
+            expression={"name": "happy", "label": "开心",
+                        "eyes": {"openness": 0.65, "width": 1.0, "squint": 0.35, "shape": "arc_up"},
+                        "mouth": {"curve": 0.9, "open": 0.2}, "color": "#7CE0FF", "ttl_ms": 2500},
+        )
+        self.store.touch_memory(self.dup_id)
+        self.store.touch_memory(self.dup_id)
+        self.store.log_hit("打个招呼", route_path="greeting/hello", memory_id=self.dup_id)
+
+    def test_merge_sums_hits_and_unions_keywords(self):
+        result = self.store.merge_memories(self.keep_id, [self.dup_id])
+        self.assertEqual(result["kept"], self.keep_id)
+        self.assertEqual(result["merged"], [self.dup_id])
+        self.assertEqual(result["hit_count"], 3)  # 1 + 2
+        merged = self.store.get_memory(self.keep_id)
+        self.assertEqual(merged["hit_count"], 3)
+        self.assertEqual(merged["keywords"], "打招呼,问好")  # 并集去重、保持首见顺序
+
+    def test_merge_backfills_empty_fields_and_deletes_merged(self):
+        self.store.merge_memories(self.keep_id, [self.dup_id])
+        merged = self.store.get_memory(self.keep_id)
+        self.assertEqual(merged["reply_text"], "好呀")                 # keep 非空 → 保留
+        self.assertEqual(merged["notes"], "来自闲聊")                  # keep 空 → 用被合并条目补
+        self.assertEqual(merged["expression"]["name"], "happy")        # keep 无表情 → 补
+        self.assertEqual(merged["action"]["name"], "wave")             # keep 有动作 → 保留
+        self.assertIsNone(self.store.get_memory(self.dup_id))          # 被合并条目已删除
+        self.assertIsNotNone(self.store.get_memory(self.keep_id))      # keep 存活
+
+    def test_merge_redirects_hit_log(self):
+        self.store.merge_memories(self.keep_id, [self.dup_id])
+        self.assertEqual(self.store.recent_hits()[0]["memory_id"], self.keep_id)
+
+    def test_merge_unknown_keep_id_raises(self):
+        with self.assertRaises(ValueError):
+            self.store.merge_memories(999, [self.dup_id])
+
+    def test_merge_unknown_merge_id_raises(self):
+        with self.assertRaises(ValueError):
+            self.store.merge_memories(self.keep_id, [999])
+
+    def test_merge_keep_in_merge_ids_raises(self):
+        with self.assertRaises(ValueError):
+            self.store.merge_memories(self.keep_id, [self.keep_id, self.dup_id])
+
+    def test_merge_bad_types_raise(self):
+        with self.assertRaises(ValueError):
+            self.store.merge_memories("abc", [self.dup_id])
+        with self.assertRaises(ValueError):
+            self.store.merge_memories(self.keep_id, "not-a-list")
 
 
 if __name__ == "__main__":

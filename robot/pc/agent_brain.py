@@ -56,9 +56,9 @@ AGENT_SYSTEM_PROMPT = (
     + action_model.JOINT_RULES_TEXT  # 0020 (R2)：关节/履带能力边界写死，单一来源
 )
 TRIGGER_INSTRUCTIONS: dict[str, str] = {
-    "miss": "用户刚才的话没有命中任何记忆。请判断是否值得建新记忆：值得就建索引+记忆+动作；不值得就直接简短回复。收尾**必须**调用 finish：reply_text 写「你要直接对用户说的那句话」（口语、50 字以内、不要提记忆/索引/工具这些内部词），summary 写你做了什么改动。",
-    "idle": "现在是空闲整理时间。请：合并重复记忆、给空 description 的索引节点补描述、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
-    "manual": "用户手动触发了整理。请：合并重复记忆、给空 description 的索引节点补描述、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
+    "miss": "用户刚才的话没有命中任何记忆。请判断是否值得建新记忆：值得就先用 find_similar_memories 查重——已有相似度 ≥ 0.75 的记忆就 update_memory 更新它（补 keywords/notes/更好的 reply_text），不要新建；没有相似记忆才建索引+记忆+动作。不值得就直接简短回复。收尾**必须**调用 finish：reply_text 写「你要直接对用户说的那句话」（口语、50 字以内、不要提记忆/索引/工具这些内部词），summary 写你做了什么改动。",
+    "idle": "现在是空闲整理时间。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
+    "manual": "用户手动触发了整理。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
     "regenerate": "上一次生成的动作被用户拒绝了。请用 build_action 生成一个与上次明显不同的动作，用 build_expression 换一个相配的表情，并给出新的简短回复。",
 }
 
@@ -222,6 +222,17 @@ AGENT_TOOLS: list[dict] = [
         {"query": {"type": "string", "description": "搜索词"}, "limit": {"type": "integer", "description": "上限，默认 5"}},
         ["query"],
     ),
+    _tool(
+        "find_similar_memories",
+        "记忆查重：找与给定文本相似（标题或回复文本相似度达阈值）的既有记忆；"
+        "create_memory 之前必须先调用，有 ≥0.75 的候选就 update_memory 更新、不要新建",
+        {
+            "text": {"type": "string", "description": "要查重的文本（准备建的标题或用户原话）"},
+            "index_path": {"type": "string", "description": "可选；只在该索引节点（含子孙）下找"},
+            "threshold": {"type": "number", "description": "相似度阈值，默认 0.75"},
+        },
+        ["text"],
+    ),
     _tool("get_index_node", "查看单个索引节点详情", {"path": {"type": "string", "description": "索引路径"}}, ["path"]),
     _tool(
         "create_index_node",
@@ -274,6 +285,16 @@ AGENT_TOOLS: list[dict] = [
         ["memory_id"],
     ),
     _tool("delete_memory", "删除一条记忆", {"memory_id": {"type": "integer"}}, ["memory_id"]),
+    _tool(
+        "merge_memories",
+        "合并同义/近似记忆：把 merge_ids 的记忆并入 keep_id（hit_count 求和、keywords 并集、"
+        "空字段补齐）并删除被合并条目；整理时合并近似条目用这个",
+        {
+            "keep_id": {"type": "integer", "description": "要保留的记忆 id"},
+            "merge_ids": {"type": "array", "description": "要被合并删除的记忆 id 列表"},
+        },
+        ["keep_id", "merge_ids"],
+    ),
     _tool(
         "build_action",
         "生成动作：先用内置动作做基底（name_hint 指定，或按 description 语义挑选），"
@@ -472,12 +493,14 @@ class AgentBrain:
         self._handlers: dict[str, Any] = {
             "list_index_tree": self._tool_list_index_tree,
             "search_memory": self._tool_search_memory,
+            "find_similar_memories": self._tool_find_similar_memories,
             "get_index_node": self._tool_get_index_node,
             "create_index_node": self._tool_create_index_node,
             "update_index_node": self._tool_update_index_node,
             "create_memory": self._tool_create_memory,
             "update_memory": self._tool_update_memory,
             "delete_memory": self._tool_delete_memory,
+            "merge_memories": self._tool_merge_memories,
             "build_action": self._tool_build_action,
             "build_expression": self._tool_build_expression,
             "finish": self._tool_finish,
@@ -635,6 +658,11 @@ class AgentBrain:
                             expression = memory["expression"]
                     elif name == "delete_memory":
                         changes.append({"op": name, "target": f"memory:{parsed.get('deleted')}"})
+                    elif name == "merge_memories":
+                        changes.append({
+                            "op": name,
+                            "target": f"memory:{parsed.get('kept')}<-{parsed.get('merged')}",
+                        })
                     elif name == "build_action":
                         action = parsed.get("action")
                     elif name == "build_expression":
@@ -703,6 +731,31 @@ class AgentBrain:
         except (TypeError, ValueError):
             limit = 5
         return {"ok": True, "memories": self._store.search_memories(query, limit=max(1, limit))}
+
+    def _tool_find_similar_memories(self, args: dict) -> dict:
+        text = _clean_str(args.get("text"))
+        if not text:
+            return {"error": "text is required"}
+        index_path = _clean_str(args.get("index_path")) or None
+        try:
+            threshold = float(args.get("threshold") or 0.75)
+        except (TypeError, ValueError):
+            threshold = 0.75
+        try:
+            candidates = self._store.find_similar_memories(
+                text, index_path=index_path, threshold=threshold
+            )
+        except ValueError as exc:
+            return {"error": str(exc)}
+        return {"ok": True, "query": text, "threshold": threshold, "candidates": candidates}
+
+    def _tool_merge_memories(self, args: dict) -> dict:
+        # 非法 id：store 抛 ValueError → 回错误字符串不抛，循环继续
+        try:
+            result = self._store.merge_memories(args.get("keep_id"), args.get("merge_ids"))
+        except ValueError as exc:
+            return {"error": str(exc)}
+        return {"ok": True, **result}
 
     def _tool_get_index_node(self, args: dict) -> dict:
         path = _clean_str(args.get("path"))

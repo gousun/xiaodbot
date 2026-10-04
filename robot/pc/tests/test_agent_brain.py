@@ -383,9 +383,10 @@ class TestClientConstruction(AgentTestCase):
         self.assertEqual(
             {tool["function"]["name"] for tool in AGENT_TOOLS},
             {
-                "list_index_tree", "search_memory", "get_index_node", "create_index_node",
-                "update_index_node", "create_memory", "update_memory", "delete_memory",
-                "build_action", "build_expression", "finish",  # 0012b 新增 build_expression
+                "list_index_tree", "search_memory", "find_similar_memories", "get_index_node",
+                "create_index_node", "update_index_node", "create_memory", "update_memory",
+                "delete_memory", "merge_memories", "build_action", "build_expression", "finish",
+                # 0012b 新增 build_expression；0024 新增 find_similar_memories / merge_memories
             },
         )
 
@@ -693,6 +694,124 @@ class TestMemoryCreatedFlag(AgentTestCase):
         self.assertEqual(job["id"], result["job_id"])
         self.assertIn("create_memory", job["transcript"])
         self.assertIn(str(result["memory_id"]), job["transcript"])  # transcript 可复盘
+
+
+# ---- 0024：记忆查重/合并工具 ----
+
+class TestMemoryDedupeTools(AgentTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.store.create_index("greeting", "greeting", "打招呼类")
+        self.store.create_index("greeting/hello", "hello", "说你好")
+        self.keep_id = self.store.create_memory("greeting/hello", "打个招呼", reply_text="好呀", keywords="打招呼")
+        self.dup_id = self.store.create_memory("greeting/hello", "打个招呼呀", reply_text="好呀好呀")
+
+    def test_new_tools_dispatch_and_merge_end_to_end(self):
+        names = {t["function"]["name"] for t in AGENT_TOOLS}
+        self.assertIn("find_similar_memories", names)
+        self.assertIn("merge_memories", names)
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "find_similar_memories", text="打个招呼呀")]),
+                assistant(None, [tool_call("c2", "merge_memories", keep_id=self.keep_id, merge_ids=[self.dup_id])]),
+                assistant("整理完了", [tool_call("c3", "finish", reply_text="整理完了", summary="合并 1 条")]),
+            ]
+        )
+        result = brain.organize(trigger="manual")
+        content = tool_messages(fake.calls[1])[0]["content"]  # 第二轮看到 find 的返回
+        self.assertIn('"candidates"', content)
+        self.assertIn("打个招呼", content)
+        self.assertEqual(result["changes"][0]["op"], "merge_memories")
+        self.assertIsNone(self.store.get_memory(self.dup_id))       # 真合并：被并条目没了
+        self.assertIsNotNone(self.store.get_memory(self.keep_id))   # keep 存活
+
+    def test_find_similar_returns_candidates_structure(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "find_similar_memories", text="打个招呼呀")]),
+                assistant("有相似的", [tool_call("c2", "finish", reply_text="有相似的", summary="ok")]),
+            ]
+        )
+        brain.run("查一下")
+        payload = json.loads(tool_messages(fake.calls[-1])[0]["content"])
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["threshold"], 0.75)
+        self.assertTrue(payload["candidates"])
+        # 候选顺序取决于相似度得分，不锁定第 0 位，只断言包含关系
+        titles = [c["memory"]["title"] for c in payload["candidates"]]
+        self.assertIn("打个招呼", titles)
+        self.assertGreaterEqual(payload["candidates"][0]["score"], 0.75)
+
+    def test_merge_invalid_id_errors_without_raising(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "merge_memories", keep_id=999, merge_ids=[self.dup_id])]),
+                assistant("id 不存在，我先查一下索引"),
+            ]
+        )
+        result = brain.run("合并")  # 循环继续，不抛
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn('"error"', content)
+        self.assertIn("memory does not exist", content)
+        self.assertEqual(result["reply_text"], "id 不存在，我先查一下索引")
+        self.assertIsNotNone(self.store.get_memory(self.dup_id))  # 没被误删
+
+    def test_find_similar_empty_text_errors(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "find_similar_memories", text="   ")]),
+                assistant("我需要一段文本"),
+            ]
+        )
+        brain.run("查")
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn("text is required", content)
+
+    def test_organize_prompt_mentions_merge_and_tools(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.organize(trigger="idle")
+        system_content = fake.calls[0][0]["content"]
+        self.assertIn("合并", system_content)
+        self.assertIn("find_similar_memories", system_content)
+        self.assertIn("merge_memories", system_content)
+
+    def test_miss_prompt_mentions_dedupe_and_tool(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.handle_miss("你好")
+        system_content = fake.calls[0][0]["content"]
+        self.assertIn("查重", system_content)
+        self.assertIn("find_similar_memories", system_content)
+
+    def test_find_similar_scopes_by_index_path_and_threshold(self):
+        self.store.create_index("motion", "motion", "运动类")
+        spin_id = self.store.create_memory("motion", "转个圈", reply_text="好，转一圈")
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "find_similar_memories", text="转个圈圈",
+                                           index_path="motion", threshold=0.5)]),
+                assistant("找到了", [tool_call("c2", "finish", reply_text="找到了", summary="ok")]),
+            ]
+        )
+        brain.run("查")
+        payload = json.loads(tool_messages(fake.calls[-1])[0]["content"])
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["threshold"], 0.5)  # 参数传到 store
+        self.assertEqual([c["memory"]["id"] for c in payload["candidates"]], [spin_id])
+
+    def test_dedupe_flow_updates_instead_of_creates(self):
+        # 模型按新流程：先查重 → update_memory 补 keywords，不新建 → memories 数量不变
+        before = self.store.stats()["memories"]
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "find_similar_memories", text="打个招呼哈")]),
+                assistant(None, [tool_call("c2", "update_memory", memory_id=self.keep_id, keywords="打招呼,问好")]),
+                assistant("你好呀", [tool_call("c3", "finish", reply_text="你好呀", summary="更新了已有记忆")]),
+            ]
+        )
+        result = brain.handle_miss("打个招呼哈")
+        self.assertEqual(self.store.stats()["memories"], before)  # 没新建
+        self.assertIsNone(result["memory_id"])
+        self.assertEqual(self.store.get_memory(self.keep_id)["keywords"], "打招呼,问好")
 
 
 if __name__ == "__main__":

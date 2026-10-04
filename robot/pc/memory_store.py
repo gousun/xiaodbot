@@ -33,9 +33,12 @@ and :mod:`action_model`.
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
+import re
 import sqlite3
+import string
 import threading
 from datetime import datetime, timedelta
 from typing import Any
@@ -110,6 +113,30 @@ def normalize_path(path: str) -> str:
         raise ValueError(f"path must be a str, got {type(path).__name__}")
     segments = [seg for seg in path.strip().split("/") if seg]
     return "/".join(segments)
+
+
+# --- 0024：文本归一化与相似度（记忆查重/合并用，stdlib only） ------------------
+
+# ASCII 标点（string.punctuation）+ 常用中文全角标点
+_PUNCT_RE = re.compile(
+    "[" + re.escape(string.punctuation) + "，。！？；：、""''（）《》【】—…·～]"
+)
+_WS_RE = re.compile(r"\s+")
+
+
+def normalize_text(text: Any) -> str:
+    """归一化文本用于相似度比较：去标点（替换为空格）、压缩连续空白、去首尾、小写。"""
+    if not isinstance(text, str):
+        return ""
+    return _WS_RE.sub(" ", _PUNCT_RE.sub(" ", text)).strip().lower()
+
+
+def similarity(a: Any, b: Any) -> float:
+    """归一化后的相似度（difflib.SequenceMatcher.ratio，0..1）；任一为空 → 0.0。"""
+    left, right = normalize_text(a), normalize_text(b)
+    if not left or not right:
+        return 0.0
+    return difflib.SequenceMatcher(None, left, right).ratio()
 
 
 def _parent_of(path: str) -> str | None:
@@ -526,6 +553,142 @@ class MemoryStore:
                 (pattern, pattern, pattern, pattern, int(limit)),
             ).fetchall()
         return [_memory_row(row) for row in rows]
+
+    def find_similar_memories(
+        self,
+        text: str,
+        *,
+        index_path: str | None = None,
+        threshold: float = 0.75,
+        limit: int = 10,
+        exclude_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """0024：查重——找与 ``text`` 相似的记忆，比较每条的 ``title`` 与
+        ``reply_text``，取两者相似度的较大值。``index_path`` 给了就只在该节点
+        （含子孙）下找，为 None 全库找；只返回 score >= threshold 的候选，
+        按 score 降序、截断 limit；返回 ``[{"memory": {...}, "score": float}]``。
+        纯读操作。"""
+        self._check_open()
+        node_path = None
+        if index_path is not None:
+            node_path = normalize_path(index_path)
+            if not node_path:
+                raise ValueError("index_path must be a non-empty string")
+        with self._lock:
+            if node_path is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM memory WHERE index_path = ? OR index_path LIKE ? ESCAPE '\\'"
+                    " ORDER BY id",
+                    (node_path, _like_prefix(node_path)),
+                ).fetchall()
+            else:
+                rows = self._conn.execute("SELECT * FROM memory ORDER BY id").fetchall()
+        cut = float(threshold)
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            data = _memory_row(row)
+            if exclude_id is not None and data["id"] == exclude_id:
+                continue
+            score = max(
+                similarity(text, data.get("title") or ""),
+                similarity(text, data.get("reply_text") or ""),
+            )
+            if score >= cut:
+                results.append({"memory": data, "score": score})
+        results.sort(key=lambda item: item["score"], reverse=True)
+        return results[: max(0, int(limit))]
+
+    def merge_memories(self, keep_id: Any, merge_ids: Any) -> dict[str, Any]:
+        """0024：把 ``merge_ids`` 的记忆并入 ``keep_id`` 后删除被合并条目。
+
+        合并语义：``hit_count`` 求和；``keywords`` 并集（逗号分隔、去重、保持
+        首见顺序）；keep 的 ``reply_text`` / ``notes`` / ``action`` / ``expression``
+        为空时用被合并条目里**第一个非空值**补上；``satisfaction`` 取第一个非空值；
+        ``hit_log`` 里指向被合并 id 的记录改指向 keep。非法输入（id 不存在、
+        keep_id 出现在 merge_ids 里、类型不对）抛 ``ValueError``。
+        返回 ``{"kept", "merged", "hit_count", "keywords"}``。"""
+        self._check_open()
+        try:
+            keep_int = int(keep_id)
+        except (TypeError, ValueError):
+            raise ValueError(f"keep_id must be an integer, got {keep_id!r}") from None
+        if isinstance(merge_ids, (str, bytes)) or not isinstance(merge_ids, (list, tuple)):
+            raise ValueError("merge_ids must be a list of memory ids")
+        merge_ints: list[int] = []
+        for mid in merge_ids:
+            try:
+                merge_ints.append(int(mid))
+            except (TypeError, ValueError):
+                raise ValueError(f"merge id must be an integer, got {mid!r}") from None
+        if keep_int in merge_ints:
+            raise ValueError(f"keep_id {keep_int} must not appear in merge_ids")
+        with self._lock:
+            keep_row = self._conn.execute("SELECT * FROM memory WHERE id = ?", (keep_int,)).fetchone()
+            if keep_row is None:
+                raise ValueError(f"memory does not exist: id={keep_int}")
+            merged_rows: list[sqlite3.Row] = []
+            for mid in merge_ints:
+                row = self._conn.execute("SELECT * FROM memory WHERE id = ?", (mid,)).fetchone()
+                if row is None:
+                    raise ValueError(f"memory does not exist: id={mid}")
+                merged_rows.append(row)
+
+            total_hits = int(keep_row["hit_count"] or 0) + sum(
+                int(row["hit_count"] or 0) for row in merged_rows
+            )
+            keywords: list[str] = []
+            for row in (keep_row, *merged_rows):
+                for kw in str(row["keywords"] or "").split(","):
+                    kw = kw.strip()
+                    if kw and kw not in keywords:
+                        keywords.append(kw)
+
+            patch: dict[str, Any] = {"hit_count": total_hits, "keywords": ",".join(keywords)}
+            if not str(keep_row["reply_text"] or "").strip():
+                for row in merged_rows:
+                    if str(row["reply_text"] or "").strip():
+                        patch["reply_text"] = row["reply_text"]
+                        break
+            if not str(keep_row["notes"] or "").strip():
+                for row in merged_rows:
+                    if str(row["notes"] or "").strip():
+                        patch["notes"] = row["notes"]
+                        break
+            if keep_row["action_json"] is None:
+                for row in merged_rows:
+                    if row["action_json"] is not None:
+                        patch["action_json"] = row["action_json"]
+                        break
+            if keep_row["expression"] is None:
+                for row in merged_rows:
+                    if row["expression"] is not None:
+                        patch["expression"] = row["expression"]
+                        break
+            if keep_row["satisfaction"] is None:
+                for row in merged_rows:
+                    if row["satisfaction"] is not None:
+                        patch["satisfaction"] = row["satisfaction"]
+                        break
+
+            assignments = ", ".join(f"{col} = ?" for col in patch)
+            self._conn.execute(
+                f"UPDATE memory SET {assignments}, updated_at = ? WHERE id = ?",
+                (*patch.values(), _now(), keep_int),
+            )
+            self._conn.executemany(
+                "UPDATE hit_log SET memory_id = ? WHERE memory_id = ?",
+                [(keep_int, mid) for mid in merge_ints],
+            )
+            self._conn.executemany(
+                "DELETE FROM memory WHERE id = ?", [(mid,) for mid in merge_ints]
+            )
+            self._conn.commit()
+        return {
+            "kept": keep_int,
+            "merged": merge_ints,
+            "hit_count": total_hits,
+            "keywords": ",".join(keywords),
+        }
 
     def update_memory(self, mid: int, **patch: Any) -> dict[str, Any]:
         """Update allowed fields (title/keywords/reply_text/action/expression/
