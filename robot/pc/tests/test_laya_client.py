@@ -17,7 +17,15 @@ import unittest
 import urllib.error
 from unittest import mock
 
-from laya_client import DEFAULT_CONFIG, LayaClient, LayaError, RouteResult, load_config
+from laya_client import (
+    DEFAULT_CONFIG,
+    LayaClient,
+    LayaError,
+    RouteResult,
+    judge_hit,
+    load_config,
+    overlap_score,
+)
 from memory_store import MemoryStore
 
 
@@ -210,26 +218,28 @@ class TestRouteHit(StoreTestCase):
         self.assertEqual(result.memory["title"], "问好")
         self.assertEqual(result.confidence, 0.92)
         self.assertEqual(result.reason, "命中记忆「问好」")
-        self.assertEqual(len(self.fake.calls), 1)
+        # 0030 起 HIT 前还有同义复核探针（脚本耗尽 → 容错放行），调用数 +1
+        self.assertEqual(len(self.fake.calls), 2)
 
     def test_multi_level_hit_three_layers(self):
         self.store.create_index("a", "a", "第一层")
         self.store.create_index("a/b", "b", "第二层")
         self.store.create_index("a/b/c", "c", "第三层")
         self.store.create_memory("a/b/c", "深层记忆", reply_text="到了")
-        result = self.route([laya_answer("a"), laya_answer("b"), laya_answer("c")])
+        # 0029 起无关输入会被交叉校验拦下，故用与记忆匹配的文本验证多层行走
+        result = self.route([laya_answer("a"), laya_answer("b"), laya_answer("c")], text="深层记忆")
         self.assertTrue(result.hit)
         self.assertEqual(result.path, "a/b/c")
         self.assertEqual(result.memory["title"], "深层记忆")
-        self.assertEqual(len(self.fake.calls), 3)
-        self.assertEqual([call["state"] for call in self.fake.calls], ["你好呀"] * 3)
+        self.assertEqual(len(self.fake.calls), 4)  # 3 层路由 + 0030 同义复核探针
+        self.assertEqual([call["state"] for call in self.fake.calls][:3], ["深层记忆"] * 3)
 
     def test_best_memory_by_hit_count(self):
         build_tree(self.store)
         mid = self.store.create_memory("greeting/hello", "备用问好", reply_text="嗨")
         self.store.touch_memory(mid)
         self.store.touch_memory(mid)
-        result = self.route([laya_answer("greeting"), laya_answer("hello")])
+        result = self.route([laya_answer("greeting"), laya_answer("hello")], text="嗨")
         self.assertTrue(result.hit)
         self.assertEqual(result.memory["id"], mid)
 
@@ -403,7 +413,7 @@ class TestTopProbGate(StoreTestCase):
         self.store.create_memory("opt07", "记忆", reply_text="好")
         probabilities = {label: 0.04 for label in labels}
         probabilities["opt07"] = 0.26
-        result = self.route([laya_answer("opt07", 0.26, probabilities)])
+        result = self.route([laya_answer("opt07", 0.26, probabilities)], text="记忆")
         self.assertTrue(result.hit)  # floor stays min_top_prob=0.25 despite 20 options
         self.assertEqual(result.trace[0]["n_options"], 21)  # 20 个子节点 + 逃生项
 
@@ -508,6 +518,9 @@ class TestConfig(StoreTestCase):
                 "min_top_prob": 0.25,
                 "min_margin_ratio": 1.5,
                 "need_agent_threshold": 0.5,
+                "miss_on_low_overlap": 0.34,  # 0029/0030：judge_hit 兜底 overlap 阈值
+                "use_same_intent_check": True,  # 0030：Laya 同义二次复核
+                "same_intent_min_prob": 0.6,
                 "shortlist_k": 20,
                 "use_shortlist": True,
                 "confidence_threshold": 0.45,  # legacy, readable, unused in gating
@@ -521,10 +534,10 @@ class TestConfig(StoreTestCase):
         self.store.create_memory("opt0", "记忆", reply_text="好")
         probabilities = {label: 0.15 for label in labels}
         probabilities["opt0"] = 0.25  # p_min = max(0.25, 1.5/6) = 0.25 -> passes
-        result = self.route([laya_answer("opt0", 0.25, probabilities)])
+        result = self.route([laya_answer("opt0", 0.25, probabilities)], text="记忆")
         self.assertTrue(result.hit)
         probabilities["opt0"] = 0.24
-        result = self.route([laya_answer("opt0", 0.24, probabilities)])
+        result = self.route([laya_answer("opt0", 0.24, probabilities)], text="记忆")
         self.assertFalse(result.hit)
         self.assertIn("概率不足", result.reason)
 
@@ -600,7 +613,7 @@ def build_tree_with_empty_root(store: MemoryStore) -> None:
 class TestEmptyDescriptionFallback(StoreTestCase):
     def test_empty_root_gets_nonempty_fallback_with_label(self):
         build_tree_with_empty_root(self.store)
-        result = self.route([laya_answer("movement"), laya_answer("forward")])
+        result = self.route([laya_answer("movement"), laya_answer("forward")], text="向前走")
         self.assertTrue(result.hit)
         desc = self.fake.calls[0]["questions"]["bucket"]["criteria"]["movement"]
         self.assertTrue(desc.strip())          # 绝不给 Laya 空字符串
@@ -636,10 +649,227 @@ class TestEmptyDescriptionFallback(StoreTestCase):
     def test_regression_busy_tree_still_hits_empty_root(self):
         # 关键回归：空描述根节点在 4 分支树里不许再把路由逼到 __none__/MISS
         build_tree_with_empty_root(self.store)
-        result = self.route([laya_answer("movement"), laya_answer("forward")])
+        result = self.route([laya_answer("movement"), laya_answer("forward")], text="向前走")
         self.assertTrue(result.hit)
         self.assertEqual(result.path, "movement/forward")
         self.assertEqual(result.memory["title"], "向前走")
+
+
+# ---- 0029：命中后交叉校验（防错命中） ----
+
+class TestOverlapScore(unittest.TestCase):
+    def test_keyword_substring_gives_high_score(self):
+        memory = {"keywords": "向前走,往前走,前进", "title": "向前走"}
+        self.assertGreaterEqual(overlap_score("向前走", memory), 0.8)
+
+    def test_close_chinese_is_mid(self):
+        score = overlap_score("向前走", {"title": "往前走"})
+        self.assertGreaterEqual(score, 0.3)
+        self.assertLess(score, 0.8)
+
+    def test_unrelated_is_low(self):
+        self.assertLess(overlap_score("左转", {"title": "向前走"}), 0.2)
+
+    def test_empty_comparable_text_is_zero(self):
+        self.assertEqual(overlap_score("你好", {"keywords": "", "title": "", "reply_text": ""}), 0.0)
+        self.assertEqual(overlap_score("你好", {}), 0.0)
+        self.assertEqual(overlap_score("", {"title": "你好"}), 0.0)
+
+
+def build_forward_tree(store: MemoryStore) -> None:
+    """用户实测形态：motion/forward 记忆 keywords=向前走,往前走,前进。"""
+    store.create_index("motion", "motion", "移动指令")
+    store.create_index("motion/forward", "forward", "用户让机器人向前走/往前走/前进 时选这个")
+    store.create_memory("motion/forward", "向前走", reply_text="好，我往前走",
+                        keywords="向前走,往前走,前进")
+
+
+class TestHitCrossCheck(StoreTestCase):
+    def test_wrong_input_misses_even_when_laya_picks_forward(self):
+        # 关键回归：输入「左转」，即使 Laya 误选 motion/forward 也必须降级 MISS
+        #（0030 起「左转」命中方向互斥组守卫，理由从 low_overlap 变为 reverse_coverage_miss）
+        build_forward_tree(self.store)
+        result = self.route([laya_answer("motion"), laya_answer("forward")], text="左转")
+        self.assertFalse(result.hit)
+        self.assertIn("防错命中", result.reason)
+        self.assertIn("reverse_coverage_miss", result.reason)
+        self.assertEqual(result.trace[-1]["judge_reason"], "reverse_coverage_miss")
+
+    def test_right_input_still_hits(self):
+        build_forward_tree(self.store)
+        result = self.route([laya_answer("motion"), laya_answer("forward")], text="向前走")
+        self.assertTrue(result.hit)
+        self.assertEqual(result.path, "motion/forward")
+        self.assertEqual(result.trace[-1]["judge_reason"], "keyword_substring")
+
+    def test_threshold_configurable(self):
+        build_forward_tree(self.store)
+        # 「朝前走」无 keyword 子串（互斥组 A 被记忆覆盖 → 走兜底 overlap≈0.5）：
+        # 默认阈值放行，调高后 MISS
+        result = self.route([laya_answer("motion"), laya_answer("forward")], text="朝前走")
+        self.assertTrue(result.hit)
+        self.assertEqual(result.trace[-1]["judge_reason"], "overlap_pass")
+        result = self.route(
+            [laya_answer("motion"), laya_answer("forward")],
+            text="朝前走",
+            config={"miss_on_low_overlap": 0.95},
+        )
+        self.assertFalse(result.hit)
+        self.assertIn("防错命中", result.reason)
+        self.assertEqual(result.trace[-1]["judge_reason"], "low_overlap")
+
+    def test_memory_without_keywords_falls_back_not_reverse_rejected(self):
+        # keywords 为空：不因反向覆盖拒绝（退回 overlap 兜底，仍可能因低重合 MISS）
+        build_forward_tree(self.store)
+        original_find = self.store.find_memories
+
+        def find_without_keywords(path, include_descendants=False):
+            return [
+                {**row, "keywords": ""}
+                for row in original_find(path, include_descendants=include_descendants)
+            ]
+
+        self.store.find_memories = find_without_keywords  # type: ignore[method-assign]
+        result = self.route([laya_answer("motion"), laya_answer("forward")], text="左转")
+        self.assertFalse(result.hit)
+        self.assertNotIn("reverse_coverage_miss", result.reason)
+        self.assertIn("重合度过低", result.reason)
+        self.assertEqual(result.trace[-1]["judge_reason"], "low_overlap")
+
+    def test_trace_records_judge_reason(self):
+        build_forward_tree(self.store)
+        result = self.route([laya_answer("motion"), laya_answer("forward")], text="左转")
+        self.assertIn("judge_reason", result.trace[-1])
+        self.assertEqual(result.trace[-1]["judge_reason"], "reverse_coverage_miss")
+
+
+# ---- 0030：命中判别升级（双向覆盖 + 互斥守卫 + 同义复核） ----
+
+class TestJudgeHit(unittest.TestCase):
+    FORWARD_MEMORY = {"keywords": "向前走,往前走,前进", "title": "向前走", "reply_text": "好，我往前走"}
+
+    def test_forward_keyword_substring_passes(self):
+        self.assertEqual(judge_hit("向前走", self.FORWARD_MEMORY), (True, "keyword_substring"))
+
+    def test_left_turn_rejected_by_direction_group(self):
+        passed, reason = judge_hit("左转", self.FORWARD_MEMORY)
+        self.assertFalse(passed)
+        self.assertEqual(reason, "reverse_coverage_miss")
+
+    def test_backward_group_pass_and_reject(self):
+        self.assertEqual(judge_hit("往后退", {"keywords": "后退,向后"}), (True, "keyword_substring"))
+        passed, reason = judge_hit("往后退", {"keywords": "前进,向前走", "title": "向前走"})
+        self.assertFalse(passed)
+        self.assertEqual(reason, "reverse_coverage_miss")
+
+    def test_body_part_group_rejects(self):
+        # 部位互斥：输入含「头」而记忆只谈「手」→ 拒绝
+        passed, reason = judge_hit("把头抬起来", {"keywords": "抬手,举手", "title": "举手"})
+        self.assertFalse(passed)
+        self.assertEqual(reason, "reverse_coverage_miss")
+
+    def test_wave_input_not_rejected(self):
+        # 0029 误伤回归：「跟我挥挥手」必须命中（挥挥手里有「挥手」子串）
+        self.assertEqual(judge_hit("跟我挥挥手", {"keywords": "挥手,招手"}), (True, "keyword_substring"))
+
+    def test_no_known_action_word_falls_back_to_overlap(self):
+        memory = {"keywords": "", "title": "问好", "reply_text": "你好呀"}
+        self.assertEqual(judge_hit("你好呀", memory), (True, "overlap_pass"))
+
+    def test_empty_keywords_falls_back_not_reverse_rejected(self):
+        # keywords 为空：不因反向覆盖拒绝，退回兜底（低重合 → low_overlap）
+        passed, reason = judge_hit("左转", {"keywords": "", "title": "向前走"})
+        self.assertFalse(passed)
+        self.assertEqual(reason, "low_overlap")
+
+    def test_stop_group_rejects(self):
+        passed, reason = judge_hit("停下", {"keywords": "前进,向前走"})
+        self.assertFalse(passed)
+        self.assertEqual(reason, "reverse_coverage_miss")
+
+    def test_empty_input_passes(self):
+        self.assertEqual(judge_hit("", self.FORWARD_MEMORY), (True, "empty_input"))
+
+
+def same_intent_answer(choice: str, confidence: float = 0.9) -> dict:
+    same = confidence if choice == "same" else round(1 - confidence, 4)
+    not_same = confidence if choice == "not_same" else round(1 - confidence, 4)
+    return {
+        "ok": True,
+        "answers": {
+            "same_intent": {
+                "type": "choice",
+                "choice": choice,
+                "confidence": confidence,
+                "probabilities": {"same": same, "not_same": not_same},
+            },
+        },
+        "routing": {"model": "multilingual", "reason": "test"},
+        "shortlist": None,
+        "latency_ms": 1,
+    }
+
+
+class TestSameIntentProbe(StoreTestCase):
+    def test_same_high_prob_hits(self):
+        build_forward_tree(self.store)
+        result = self.route(
+            [laya_answer("motion"), laya_answer("forward"), same_intent_answer("same", 0.9)],
+            text="往前走",
+        )
+        self.assertTrue(result.hit)
+        self.assertEqual(result.path, "motion/forward")
+        self.assertEqual(result.trace[-1]["same_intent_p1"], 0.9)
+
+    def test_not_same_high_prob_misses(self):
+        build_forward_tree(self.store)
+        result = self.route(
+            [laya_answer("motion"), laya_answer("forward"), same_intent_answer("not_same", 0.85)],
+            text="往前走",
+        )
+        self.assertFalse(result.hit)
+        self.assertEqual(result.reason, "laya_same_intent_reject")
+
+    def test_laya_error_passes(self):
+        build_forward_tree(self.store)
+        result = self.route(
+            [laya_answer("motion"), laya_answer("forward"), LayaError("复核服务挂了")],
+            text="往前走",
+        )
+        self.assertTrue(result.hit)  # 复核不可用 → 按放行，不把命中废掉
+
+    def test_disabled_skips_probe(self):
+        build_forward_tree(self.store)
+        result = self.route(
+            [laya_answer("motion"), laya_answer("forward")],
+            text="向前走",
+            config={"use_same_intent_check": False},
+        )
+        self.assertTrue(result.hit)
+        self.assertEqual(len(self.fake.calls), 2)  # 只有 2 层路由，无复核调用
+        self.assertNotIn("same_intent_p1", result.trace[-1])
+
+    def test_probe_state_carries_memory_context(self):
+        build_forward_tree(self.store)
+        self.route(
+            [laya_answer("motion"), laya_answer("forward"), same_intent_answer("same", 0.9)],
+            text="往前走",
+        )
+        state = self.fake.calls[-1]["state"]
+        self.assertIn("用户这句话：往前走", state)
+        self.assertIn("记忆标题：向前走", state)
+        self.assertIn("记忆关键词：向前走", state)
+
+    def test_unclear_answer_passes(self):
+        # 判不出（choices/概率缺失）→ 容错放行
+        build_forward_tree(self.store)
+        unclear = {"ok": True, "answers": {"same_intent": {"type": "choice", "choice": None}},
+                   "routing": {}, "shortlist": None, "latency_ms": 1}
+        result = self.route(
+            [laya_answer("motion"), laya_answer("forward"), unclear],
+            text="往前走",
+        )
+        self.assertTrue(result.hit)
 
 
 if __name__ == "__main__":

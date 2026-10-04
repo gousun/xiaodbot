@@ -51,6 +51,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "min_top_prob": 0.25,
     "min_margin_ratio": 1.5,
     "need_agent_threshold": 0.5,
+    # 0029/0030：命中华交叉校验——judge_hit 兜底 overlap 低于该阈值时降级为 MISS
+    "miss_on_low_overlap": 0.34,
+    # 0030：Laya 同义二次复核（judge_hit 放行后再问一次"是不是同一件事"）
+    "use_same_intent_check": True,
+    "same_intent_min_prob": 0.6,
     "shortlist_k": 20,
     "use_shortlist": True,
     # Legacy key (design §4.6): still read for compatibility with old
@@ -269,7 +274,65 @@ class LayaClient:
         if not memories:
             return RouteResult(False, None, None, confidence, need_agent, trace, "叶子下没有记忆")
         best = max(memories, key=lambda memory: memory["hit_count"])
+        # 0029/0030：命中判别——正向覆盖 / 部位方向互斥守卫 / overlap 兜底。
+        # 错误命中会让机器人做错动作，比 MISS 危险得多。
+        passed, judge_reason = judge_hit(text, best, overlap_threshold=float(cfg["miss_on_low_overlap"]))
+        trace[-1]["judge_reason"] = judge_reason
+        if not passed:
+            if judge_reason == "reverse_coverage_miss":
+                miss_reason = f"命中 {best['title']} 但方向/部位与本轮输入不符（防错命中，reverse_coverage_miss）"
+            else:
+                miss_reason = (
+                    f"命中 {best['title']} 但与本轮输入重合度过低"
+                    f"（防错命中，score={overlap_score(text, best):.2f}）"
+                )
+            return RouteResult(False, None, None, confidence, need_agent, trace, miss_reason)
+        # 0030 B：Laya 同义二次复核（第二条防线；复核不可用 → 按放行）
+        same_p1 = self._same_intent_probe(text, best, cfg)
+        if same_p1 is not None:
+            trace[-1]["same_intent_p1"] = same_p1
+            if same_p1 < float(cfg["same_intent_min_prob"]):
+                return RouteResult(False, None, None, confidence, need_agent, trace, "laya_same_intent_reject")
         return RouteResult(True, current, best, confidence, need_agent, trace, f"命中记忆「{best['title']}」")
+
+    def _same_intent_probe(self, text: str, memory: Mapping[str, Any], cfg: Mapping[str, Any]) -> float | None:
+        """0030 B：同义二次复核。返回 same 侧概率（0..1）；关闭/不可用/判不出 → None（按放行）。"""
+        if not cfg.get("use_same_intent_check", True):
+            return None
+        questions = {
+            "same_intent": {
+                "type": "choice",
+                "instructions": "这句话和这条记忆说的是同一件事吗？",
+                "criteria": {
+                    "same": "是同一件事、同一个意图",
+                    "not_same": "不是同一件事，只是字面有点像",
+                },
+            },
+        }
+        action = memory.get("action") if isinstance(memory, Mapping) else None
+        action_label = str(action.get("label") or "").strip() if isinstance(action, Mapping) else ""
+        state = (
+            f"用户这句话：{text}\n"
+            f"记忆标题：{memory.get('title') or ''}\n"
+            f"记忆关键词：{memory.get('keywords') or ''}\n"
+            f"记忆动作：{action_label}"
+        )
+        try:
+            result = self.decide(state, questions)
+        except Exception:  # noqa: BLE001 - 复核服务挂了不能把命中全废掉
+            return None
+        bucket = (result.get("answers") or {}).get("same_intent") or {}
+        choice = bucket.get("choice")
+        probabilities = bucket.get("probabilities") or {}
+        same_prob = _numeric(probabilities.get("same"))
+        if same_prob is None:
+            if choice == "same":
+                same_prob = _as_float(bucket.get("confidence"), 0.0)
+            elif choice == "not_same":
+                same_prob = 0.0  # 明确选了「不是同一件事」
+            else:
+                return None  # 判不出来 → 容错放行
+        return same_prob
 
     # --- internals ---------------------------------------------------------
 
@@ -340,6 +403,131 @@ def _effective_n_options(children_count: int, shortlist_meta: Any) -> int:
             if isinstance(kept, list) and kept:
                 return min(children_count, len(kept))
     return children_count
+
+
+# --- 0029：命中华交叉校验（overlap_score） ------------------------------------
+# 错误命中比 MISS 危险得多：MISS 只是慢，错误命中会让机器人做错动作。
+# 这里不复用 memory_store 的归一化（避免循环依赖），自带一份轻量实现。
+
+_OVERLAP_PUNCTUATION = (
+    "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+    "，。！？；：、“”‘’（）《》【】—…·～"
+)
+_OVERLAP_PUNCT_TABLE = str.maketrans("", "", _OVERLAP_PUNCTUATION)
+
+
+def _normalize_for_overlap(text: Any) -> str:
+    """去标点、压缩空白、转小写（0029 交叉校验用）。"""
+    if not isinstance(text, str):
+        return ""
+    return " ".join(text.translate(_OVERLAP_PUNCT_TABLE).split()).lower()
+
+
+def _bigrams(text: str) -> set:
+    if len(text) < 2:
+        return {text} if text else set()
+    return {text[i:i + 2] for i in range(len(text) - 1)}
+
+
+def _overlap_ratio(a: str, b: str) -> float:
+    """两个归一化串的重叠比例（0..1）：中文 2-gram 与英文空格词重叠取较大者。"""
+    if not a or not b:
+        return 0.0
+    a_grams, b_grams = _bigrams(a.replace(" ", "")), _bigrams(b.replace(" ", ""))
+    gram_ratio = (
+        len(a_grams & b_grams) / max(1, min(len(a_grams), len(b_grams)))
+        if a_grams and b_grams else 0.0
+    )
+    a_words, b_words = set(a.split()), set(b.split())
+    word_ratio = (
+        len(a_words & b_words) / max(1, min(len(a_words), len(b_words)))
+        if a_words and b_words else 0.0
+    )
+    return max(gram_ratio, word_ratio)
+
+
+def overlap_score(text: Any, memory: Mapping[str, Any]) -> float:
+    """0029：输入与记忆可比文本（keywords/title/reply_text）的重合度（0..1）。
+
+    - keywords（逗号分隔）里任一条长度 >= 2 且是输入的子串 → 直接 0.9；
+    - 否则对 keywords 拼串 / title / reply_text 分别算重叠，取最大值；
+    - 记忆无可比文本 → 0.0（调用方据此跳过校验，不因此 MISS）。"""
+    if not isinstance(memory, Mapping):
+        return 0.0
+    normalized_input = _normalize_for_overlap(text)
+    if not normalized_input:
+        return 0.0
+    keywords_raw = memory.get("keywords")
+    keyword_items = (
+        [kw.strip().lower() for kw in keywords_raw.split(",")]
+        if isinstance(keywords_raw, str) else []
+    )
+    for keyword in keyword_items:
+        if len(keyword) >= 2 and keyword in normalized_input:
+            return 0.9
+    keyword_blob = " ".join(kw for kw in keyword_items if kw)
+    best = 0.0
+    for field_text in (keyword_blob, memory.get("title"), memory.get("reply_text")):
+        candidate = _normalize_for_overlap(field_text)
+        if candidate:
+            best = max(best, _overlap_ratio(normalized_input, candidate))
+    return best
+
+
+# 0030：部位/方向互斥组（同组内是近义写法，跨组互斥）。输入命中某组、
+# 而记忆文本里一个同组词都没有时，几乎必然是串线（如"左转"命中前进）。
+_HIT_GUARD_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("前", "前进", "向前", "往前"),
+    ("后", "后退", "向后", "往后"),
+    ("左", "左转", "往左"),
+    ("右", "右转", "往右"),
+    ("手", "手臂", "胳膊"),
+    ("头", "脖子"),
+    ("停", "停下"),
+    ("转圈", "旋转"),
+    ("挥手", "招手"),
+    ("点头",),
+    ("抬头", "仰头"),
+)
+
+
+def judge_hit(text: Any, memory: Mapping[str, Any], *, overlap_threshold: float = 0.34) -> tuple[bool, str]:
+    """0030：命中判别（放行/拒绝 + 原因）。规则按顺序：
+
+    1. 正向覆盖：keywords 任一条（长度 >= 2）是输入的子串 → 放行
+       （``"keyword_substring"``）；
+    2. 反向覆盖：输入命中某互斥组的词，而记忆 keywords+title+reply 里一个同组词
+       都没有 → 拒绝（``"reverse_coverage_miss"``）；记忆没有 keywords 时跳过此条
+       （退回兜底，不因反向覆盖拒绝）；
+    3. 兜底：overlap_score < overlap_threshold → 拒绝（``"low_overlap"``），
+       否则放行（``"overlap_pass"``）。"""
+    normalized_input = _normalize_for_overlap(text)
+    if not normalized_input:
+        return True, "empty_input"
+    keywords_raw = memory.get("keywords") if isinstance(memory, Mapping) else None
+    # 注意：空字符串 keywords 经 split(",") 会得到 [""]，那是**真值**，会让下面的
+    # 反向覆盖规则在本该跳过时照旧触发（0030 的两个红测试就是这么来的）。必须过滤空项。
+    keyword_items = (
+        [kw.strip().lower() for kw in keywords_raw.split(",") if kw.strip()]
+        if isinstance(keywords_raw, str) else []
+    )
+    for keyword in keyword_items:
+        if len(keyword) >= 2 and keyword in normalized_input:
+            return True, "keyword_substring"
+    memory_text = _normalize_for_overlap(" ".join(filter(None, (
+        str(memory.get("keywords") or ""),
+        str(memory.get("title") or ""),
+        str(memory.get("reply_text") or ""),
+    )))) if isinstance(memory, Mapping) else ""
+    if keyword_items and memory_text:
+        for group in _HIT_GUARD_GROUPS:
+            input_hit = any(word in normalized_input for word in group)
+            memory_hit = any(word in memory_text for word in group)
+            if input_hit and not memory_hit:
+                return False, "reverse_coverage_miss"
+    if overlap_score(text, memory) < overlap_threshold:
+        return False, "low_overlap"
+    return True, "overlap_pass"
 
 
 def _fallback_node_description(store: Any, node: Mapping[str, Any]) -> str:

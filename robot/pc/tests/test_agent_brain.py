@@ -858,5 +858,21 @@ class TestIndexDescriptionRequired(AgentTestCase):
         self.assertEqual(result["reply_text"], "描述不能清空，我换个值")
 
 
+# ---- 0029：索引描述要能区分兄弟节点 ----
+
+class TestDescriptionDistinctiveness(AgentTestCase):
+    def test_create_index_node_tool_description_mentions_distinction(self):
+        create_index = next(t for t in AGENT_TOOLS if t["function"]["name"] == "create_index_node")
+        description = create_index["function"]["description"]
+        self.assertIn("兄弟节点", description)
+        self.assertIn("区分", description)
+
+    def test_miss_prompt_requires_distinction_note(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.handle_miss("你好")
+        system_content = fake.calls[0][0]["content"]
+        self.assertIn("写明区别", system_content)
+
+
 if __name__ == "__main__":
     unittest.main()

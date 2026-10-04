@@ -50,6 +50,9 @@
     "min_top_prob": 0.25,
     "min_margin_ratio": 1.5,
     "need_agent_threshold": 0.5,
+    "miss_on_low_overlap": 0.34,
+    "use_same_intent_check": true,
+    "same_intent_min_prob": 0.6,
     "shortlist_k": 20,
     "use_shortlist": true,
     "unavailable_policy": "agent"
