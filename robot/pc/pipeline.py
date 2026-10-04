@@ -10,7 +10,7 @@ Wires the four modules together:
       Laya unreachable -> degrade per config laya.unavailable_policy
                           ("agent" default, or "reply"); NEVER raises (§4.5)
 
-Every process() writes a hit_log row (outcome: hit / miss / miss_trivial_llm /
+Every process() writes a hit_log row (outcome: hit / miss / action_memorized /
 agent_created / laya_unavailable) and returns a :class:`ProcessResult` carrying the §8
 ``reply.package`` dict ready for the device.
 
@@ -98,49 +98,6 @@ def _to_iso(value: Any) -> str:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return datetime.now().isoformat(timespec="seconds")
-
-
-# --- 0022 (R3 修正)：确定性寒暄/简单问题判定 ---------------------------------
-# 0019 用 Laya noul 判「是不是寒暄」实测不可靠（方向会反，见
-# .agent-bridge/inbox/0019-r3-finding.md），改为纯规则：子串匹配、不分词、
-# 英文统一 lower；动作线索词一票否决，防止动作请求被当寒暄只回话不做动作。
-
-ACTION_CUES: tuple[str, ...] = (
-    "挥手", "挥挥", "招招", "招手", "摆手", "前进", "往前", "后退", "往后",
-    "左转", "右转", "转圈", "停下", "抬手", "抬头", "低头", "点头", "摇头",
-    "伸手", "举起", "外展", "过来", "过去", "转向", "走一走", "开过去",
-)
-GREETING_WORDS: tuple[str, ...] = (
-    "你好", "您好", "嗨", "哈喽", "在吗", "在不在", "早上好", "中午好",
-    "下午好", "晚上好", "晚安", "再见", "拜拜", "谢谢",
-    "hi", "hello", "hey",  # 英文（文本统一 lower 后子串匹配）
-)
-MEMORY_CUES: tuple[str, ...] = ("记住", "我叫", "我喜欢", "我的", "帮我记", "别忘了")
-
-GREETING_MAX_LEN = 12
-QUESTION_MAX_LEN = 30
-
-
-def is_trivial_input(text: Any) -> tuple[bool, str]:
-    """确定性判定这句话是否寒暄/可直接回答的普通问题。返回 (是否寒暄, 规则名)。
-
-    规则按顺序：
-      1. 命中 ``ACTION_CUES`` 任一 → 一票否决 ``(False, "action_cue")``；
-      2. 纯招呼：命中 ``GREETING_WORDS`` 且去空白后长度 <= 12 → ``(True, "greeting")``；
-      3. 简单提问：以 ？/? 结尾、长度 <= 30、不含 ``MEMORY_CUES`` → ``(True, "simple_question")``；
-      4. 其余（含空串/纯空白）→ ``(False, "default_agent")``。
-    """
-    lowered = str(text or "").strip().lower()
-    for cue in ACTION_CUES:
-        if cue in lowered:
-            return False, "action_cue"
-    for word in GREETING_WORDS:
-        if word in lowered and len(lowered) <= GREETING_MAX_LEN:
-            return True, "greeting"
-    if lowered.endswith(("？", "?")) and len(lowered) <= QUESTION_MAX_LEN:
-        if not any(cue in lowered for cue in MEMORY_CUES):
-            return True, "simple_question"
-    return False, "default_agent"
 
 
 class ProcessingPipeline:
@@ -259,27 +216,25 @@ class ProcessingPipeline:
             trace = list(route.trace or [])
             route_reason = route.reason or ""
             need_agent = bool(force_agent or route.need_agent)
-            # 0022 (R3 修正)：寒暄/简单询问改用确定性规则判定（不依赖 Laya，索引为空的
-            # 短路 MISS 也能判）；use_laya_trivial=true 时 Laya 判定作为二次确认
-            #（两者都为真才算寒暄）。force_agent 显式强制仍然优先。
-            trivial, rule = is_trivial_input(text)
-            if trivial and self._config["laya"].get("use_laya_trivial") and not route.trivial:
-                trivial = False
-            if trivial and not force_agent:
-                outcome = "miss_trivial_llm"
-                route_reason = "miss_trivial_llm:" + rule
-                history_arg = history if history is not None else self._recent_history(user_turn_id)
-                reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
-                    text, memory=None, history=history_arg
-                )
-            else:
-                outcome = "miss"
-                used_agent = True
-                agent_result = self._ensure_agent().handle_miss(text, history=history)
-                reply_text, action, expression, memory_id, route_path = _take_agent_result(agent_result)
+            # 0027 (⑤)：寒暄判断已按用户要求撤销——MISS 一律走 agent（0019 之前的语义）
+            outcome = "miss"
+            used_agent = True
+            agent_result = self._ensure_agent().handle_miss(text, history=history)
+            reply_text, action, expression, memory_id, route_path = _take_agent_result(agent_result)
 
         ended = self._clock()
         latency_ms = int((ended - started) * 1000)
+        # 0027 (④)：带动作的回答都进记忆——agent 造了动作没建记忆（或 HIT 无记忆）时
+        # 由 pipeline 补建；HIT 带不同动作则更新原记忆，不新建；失败不许抛。
+        if action is not None:
+            try:
+                memory_id, outcome = self._memorize_action(
+                    reply_text=reply_text, action=action, expression=expression,
+                    memory_id=memory_id, route_path=route_path, outcome=outcome,
+                )
+            except Exception as exc:  # noqa: BLE001 - 补建失败不影响回复下发
+                log.warning("action memorize failed: %s", exc)
+                route_reason = (route_reason + "；" if route_reason else "") + "action_memorize_failed"
         package = self.package_for_device(
             text=reply_text, action=action, expression=expression, memory_id=memory_id, ts=ended
         )
@@ -453,6 +408,44 @@ class ProcessingPipeline:
         result = self._ensure_agent().organize("idle")
         self._last_idle_ts = now_iso
         return result
+
+    def _memorize_action(self, *, reply_text: str, action: Any, expression: Any,
+                         memory_id: int | None, route_path: str | None,
+                         outcome: str) -> tuple[int | None, str]:
+        """0027 (④)：带动作的回答进记忆。返回 ``(memory_id, outcome)``。
+
+        - 无 memory_id → 补建：索引优先 ``route_path``，节点不存在/为空则
+          ``ensure_path(["action"])`` 兜底；outcome 记 ``"action_memorized"``。
+        - 有 memory_id 且记忆里 action 与本轮不同 → 更新该记忆的
+          action/expression/reply_text（不新建），outcome 不变。
+        - action 相同 → 不重复写，原样返回。
+        调用方兜异常：补建失败只记日志并在 route_reason 打标，process 绝不抛。"""
+        if memory_id is None:
+            index_path = route_path or ""
+            if not index_path or self._store.get_index(index_path) is None:
+                index_path = self._store.ensure_path(["action"])
+            title = (reply_text or "").strip()[:20] \
+                or (str(action.get("label") or "").strip() if isinstance(action, dict) else "") \
+                or "动作记忆"
+            new_id = self._store.create_memory(
+                index_path,
+                title,
+                reply_text=reply_text or "",
+                keywords="",
+                action=action,
+                expression=expression,
+            )
+            return new_id, "action_memorized"
+        memory = self._store.get_memory(memory_id)
+        if memory is None or memory.get("action") == action:
+            return memory_id, outcome
+        patch: dict[str, Any] = {"action": action}
+        if expression is not None:
+            patch["expression"] = expression
+        if reply_text:
+            patch["reply_text"] = reply_text
+        self._store.update_memory(memory_id, **patch)
+        return memory_id, outcome
 
     # --- stats --------------------------------------------------------------------
 

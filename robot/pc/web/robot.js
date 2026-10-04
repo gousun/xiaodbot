@@ -223,6 +223,10 @@ function renderEye(side, eyes, color) {
   const openness = clamp(eyes.openness, 0.05, 1);
 
   if (shape === "round") {
+    // 0026：切回圆眼时必须隐藏残留的表形路径——否则上一个表情（如 arc_up）的
+    // 弧线会一直叠画在眼球上，看起来像一道与眼睛重叠的"眉毛/眼睑"环。
+    const leftover = inner.querySelector("path.eye-shape");
+    if (leftover) leftover.setAttribute("opacity", "0");
     ball.setAttribute("rx", (EYE_BALL_RX * width).toFixed(2));
     ball.setAttribute("ry", (EYE_BALL_RY * openness).toFixed(2));
     ball.setAttribute("fill", color);
@@ -241,6 +245,7 @@ function renderEye(side, eyes, color) {
       path.setAttribute("stroke-linecap", "round");
       inner.appendChild(path);
     }
+    path.setAttribute("opacity", "1");
     path.setAttribute("d", EYE_SHAPE_PATHS[shape]);
     const filled = shape === "star" || shape === "heart";
     path.setAttribute("fill", filled ? color : "none");
@@ -440,18 +445,33 @@ requestAnimationFrame(loop);
 
 const voiceToggle = document.getElementById("voice-on");
 
-function speak(text) {
-  if (!voiceToggle.checked || !("speechSynthesis" in window) || !text) return;
+function speak(text, hooks) {
+  // 0026：hooks = { onstart, onend, unavailable }——动作文字随语音显示用；
+  // 语音关闭/不可用时立即回调 unavailable，由调用方决定兜底展示。
+  if (!voiceToggle.checked || !("speechSynthesis" in window) || !text) {
+    if (hooks && typeof hooks.unavailable === "function") hooks.unavailable();
+    return;
+  }
   try {
     speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "zh-CN";
-    utterance.onstart = () => { speaking = true; };
-    utterance.onend = () => { speaking = false; };
-    utterance.onerror = () => { speaking = false; };
+    utterance.onstart = () => {
+      speaking = true;
+      if (hooks && typeof hooks.onstart === "function") hooks.onstart();
+    };
+    utterance.onend = () => {
+      speaking = false;
+      if (hooks && typeof hooks.onend === "function") hooks.onend();
+    };
+    utterance.onerror = () => {
+      speaking = false;
+      if (hooks && typeof hooks.onend === "function") hooks.onend();
+    };
     speechSynthesis.speak(utterance);
   } catch (err) {
     showError("语音朗读失败：" + err.message);
+    if (hooks && typeof hooks.onend === "function") hooks.onend();
   }
 }
 
@@ -482,6 +502,19 @@ function addBubble(role, text, meta) {
   }
   historyBox.appendChild(div);
   historyBox.scrollTop = historyBox.scrollHeight;
+}
+
+/* 0026：往最近一条机器人气泡里加动作小标签（随语音/动作播放淡入淡出） */
+function addActionTag(label) {
+  const last = historyBox.querySelector(".bubble.bot:last-of-type");
+  if (!last) return null;
+  const tag = document.createElement("span");
+  tag.className = "action-tag";
+  tag.textContent = "（动作：" + label + "）";
+  const meta = last.querySelector(".meta");
+  if (meta) last.insertBefore(tag, meta);
+  else last.appendChild(tag);
+  return tag;
 }
 
 function renderRoute(trace) {
@@ -552,10 +585,24 @@ document.getElementById("input-form").addEventListener("submit", async (event) =
     const packaged = result.package && result.package.expression ? result.package.expression : null;
     const exprSpec = packaged || EXPRESSION_FALLBACKS[pickExpressionName(result.reply_text)];
     playExpression(exprSpec);
+    // 0026：动作文字随语音一起展示——TTS 开始显示、结束淡出；
+    // 语音关闭时在动作播放期间显示（播完隐藏）
     const action = result.action;
-    if (action) playAction(action, () => showSatisfaction(result.memory_id));
-    else showSatisfaction(result.memory_id);
-    speak(result.reply_text);
+    let actionTag = null;
+    if (action) {
+      actionTag = addActionTag(action.label || action.name || "未命名");
+      playAction(action, () => {
+        if (actionTag) actionTag.classList.remove("show");
+        showSatisfaction(result.memory_id);
+      });
+    } else {
+      showSatisfaction(result.memory_id);
+    }
+    speak(result.reply_text, {
+      onstart: () => { if (actionTag) actionTag.classList.add("show"); },
+      onend: () => { if (actionTag) actionTag.classList.remove("show"); },
+      unavailable: () => { if (actionTag) actionTag.classList.add("show"); },
+    });
     refreshState();
   } catch (err) {
     playExpression(EXPRESSION_FALLBACKS.sad);
@@ -761,6 +808,21 @@ async function loadConversationHistory() {
 setInterval(() => { api("POST", "/api/idle/tick").then(refreshState).catch(() => {}); }, 60000);
 
 /* ================= 启动 ================= */
+
+/* 0026：启动自检——关键动画/交互元素缺失时 console.warn 列出缺哪个 id，不静默失败 */
+(function verifyCriticalElements() {
+  const critical = [
+    "body", "head", "arm-left", "arm-right", "forearm-left", "forearm-right",
+    "hand-left-finger-a", "hand-left-finger-b", "hand-right-finger-a", "hand-right-finger-b",
+    "track-left-ribs", "track-right-ribs", "eye-left-inner", "eye-right-inner",
+    "chest-light", "screen-glow", "action-hud", "action-name", "progress-fill",
+    "current-action", "current-expression", "history", "input-form", "text-input",
+  ];
+  const missing = critical.filter((id) => document.getElementById(id) === null);
+  if (missing.length) {
+    console.warn("[小S] 页面缺少关键元素，动作/表情动画可能不工作：", missing.join(", "));
+  }
+})();
 
 refreshState().catch(() => {});
 loadConversationHistory().catch(() => {});

@@ -9,9 +9,9 @@ Two concerns:
   pipeline) decide how to degrade, nothing here silently swallows errors.
 * :meth:`LayaClient.route_text` — the multi-level memory-index walk: from the
   root, each level packs the children of the current node as a ``choice``
-  question plus ``need_agent`` / ``trivial`` ``noul`` questions into ONE Laya
-  call, picks the chosen child, and repeats until a leaf with memories (HIT)
-  or a threshold/depth/existence rule says MISS (see ``RouteResult``).  Per-level
+  question plus a ``need_agent`` ``noul`` question into ONE Laya call, picks
+  the chosen child, and repeats until a leaf with memories (HIT) or a
+  threshold/depth/existence rule says MISS (see ``RouteResult``).  Per-level
   gating follows design §4.6: raw top probability ``p1`` must clear
   ``max(min_top_prob, 1.5/max(n_options, 2))`` AND beat the runner-up by
   ``min_margin_ratio``; Laya's ``confidence`` is display-only and gates only
@@ -51,11 +51,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "min_top_prob": 0.25,
     "min_margin_ratio": 1.5,
     "need_agent_threshold": 0.5,
-    # 0019 (R3)：trivial noul 概率 >= 此阈值 → 寒暄/简单问题，MISS 时直接 LLM 直答不唤起 agent
-    "trivial_llm_threshold": 0.5,
-    # 0022 (R3 修正)：Laya 的 noul 寒暄判定实测不可靠（方向会反），默认关闭——
-    # pipeline 改用确定性规则（is_trivial_input）；true 时才发问，仅作二次确认
-    "use_laya_trivial": False,
     "shortlist_k": 20,
     "use_shortlist": True,
     # Legacy key (design §4.6): still read for compatibility with old
@@ -68,9 +63,6 @@ ROUTE_INSTRUCTIONS = "根据用户这句话的意思，从候选分类中选出�
 NEED_AGENT_INSTRUCTIONS = (
     "判断用户这句话是否超出已有记忆索引所能覆盖的范围、需要更聪明的 agent 介入处理；"
     "超出为 true，未超出为 false。"
-)
-TRIVIAL_INSTRUCTIONS = (
-    "这句话是不是简单寒暄、或可以直接回答的普通问题？不需要查记忆、也不需要做动作。"
 )
 
 
@@ -94,8 +86,6 @@ class RouteResult:
     need_agent: bool
     trace: list[dict[str, Any]] = field(default_factory=list)
     reason: str = ""
-    # 0019 (R3)：trivial = 简单寒暄/可直接回答的普通问题；MISS 时 pipeline 据此直走 LLM
-    trivial: bool = False
 
 
 def load_config(path: str = "config.json") -> dict[str, Any]:
@@ -171,14 +161,13 @@ class LayaClient:
         level = 0
         confidence = 0.0
         need_agent = False
-        trivial = False
         while True:
             children = store.list_children(current or None)
             if not children:
                 break  # current is a leaf (an empty tree was excluded above)
             level += 1
             if level > int(cfg["max_depth"]):
-                return RouteResult(False, None, None, confidence, need_agent, trace, "超过最大深度", trivial)
+                return RouteResult(False, None, None, confidence, need_agent, trace, "超过最大深度")
             questions = {
                 "bucket": {
                     "type": "choice",
@@ -191,10 +180,6 @@ class LayaClient:
                 },
                 "need_agent": {"type": "noul", "instructions": NEED_AGENT_INSTRUCTIONS},
             }
-            # 0022 (R3 修正)：noul 寒暄判定默认关闭（实测不可靠，pipeline 改用确定性规则）；
-            # use_laya_trivial=true 时才随同一批发问（无额外调用），供 pipeline 二次确认。
-            if cfg["use_laya_trivial"]:
-                questions["trivial"] = {"type": "noul", "instructions": TRIVIAL_INSTRUCTIONS}
             shortlist = None
             if cfg["use_shortlist"] and len(children) > int(cfg["shortlist_k"]):
                 shortlist = {"enabled": True, "k": int(cfg["shortlist_k"])}
@@ -207,12 +192,6 @@ class LayaClient:
             need_prob = _as_float(answers.get("need_agent", {}).get("noul"), 0.0)
             if need_prob >= float(cfg["need_agent_threshold"]):
                 need_agent = True
-            # 0022 (R3 修正)：默认关闭时不发也不读 trivial 答案（RouteResult.trivial 恒 False）
-            trivial_prob = 0.0
-            if cfg["use_laya_trivial"]:
-                trivial_prob = _as_float(answers.get("trivial", {}).get("noul"), 0.0)
-                if trivial_prob >= float(cfg["trivial_llm_threshold"]):
-                    trivial = True
             chosen = next((child for child in children if child["label"] == choice), None)
             # 候选数要算上逃生项（它也是模型可选项之一）
             n_options = _effective_n_options(len(children) + 1, result.get("shortlist"))
@@ -262,7 +241,6 @@ class LayaClient:
                     "confidence": confidence,
                     "probabilities": probabilities,
                     "need_agent_prob": need_prob,
-                    "trivial_prob": trivial_prob,
                     "p1": p1,
                     "p2": p2,
                     "n_options": n_options,
@@ -272,13 +250,13 @@ class LayaClient:
                 }
             )
             if not passed:
-                return RouteResult(False, None, None, confidence, need_agent, trace, fail_reason, trivial)
+                return RouteResult(False, None, None, confidence, need_agent, trace, fail_reason)
             current = chosen["path"]
         memories = store.find_memories(current)
         if not memories:
-            return RouteResult(False, None, None, confidence, need_agent, trace, "叶子下没有记忆", trivial)
+            return RouteResult(False, None, None, confidence, need_agent, trace, "叶子下没有记忆")
         best = max(memories, key=lambda memory: memory["hit_count"])
-        return RouteResult(True, current, best, confidence, need_agent, trace, f"命中记忆「{best['title']}」", trivial)
+        return RouteResult(True, current, best, confidence, need_agent, trace, f"命中记忆「{best['title']}」")
 
     # --- internals ---------------------------------------------------------
 

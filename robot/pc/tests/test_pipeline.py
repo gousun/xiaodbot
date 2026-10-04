@@ -9,11 +9,12 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from action_model import validate_action
 from agent_brain import normalize_idle_interval
 from laya_client import LayaError, RouteResult
-from pipeline import ProcessingPipeline, is_trivial_input
+from pipeline import ProcessingPipeline
 from protocol import ALL_TYPES, TYPE_REPLY_PACKAGE
 from memory_store import MemoryStore
 
@@ -58,7 +59,7 @@ def hit_route(memory: dict | None = None, need_agent: bool = False, trace: list 
     )
 
 
-def miss_route(need_agent: bool = False, trace: list | None = None, trivial: bool = False) -> RouteResult:
+def miss_route(need_agent: bool = False, trace: list | None = None) -> RouteResult:
     return RouteResult(
         hit=False,
         path=None,
@@ -67,7 +68,6 @@ def miss_route(need_agent: bool = False, trace: list | None = None, trivial: boo
         need_agent=need_agent,
         trace=trace or [],
         reason="索引为空",
-        trivial=trivial,
     )
 
 
@@ -518,189 +518,6 @@ class TestExpressionWiring(PipelineTestCase):
         self.assertIs(reply.calls[0]["history"], explicit)
 
 
-# ---- 0019 (R3)：MISS + trivial → 直接 LLM 直答，不唤起 agent ----
-
-class TestTrivialLlmDivert(PipelineTestCase):
-    def trivial_miss(self) -> RouteResult:
-        return miss_route(trivial=True)
-
-    def test_miss_trivial_routes_to_reply_not_agent(self):
-        reply = FakeReply(text="你好呀，我是小 S")
-        agent = FakeAgent()
-        result = self.pipeline(
-            laya=FakeLaya(route_result=self.trivial_miss()), reply=reply, agent=agent
-        ).process("你好")
-        self.assertEqual(agent.miss_calls, [])
-        self.assertEqual(len(reply.calls), 1)
-        self.assertIsNone(reply.calls[0]["memory"])  # 无记忆上下文直答
-        self.assertEqual(result.route_reason, "miss_trivial_llm:greeting")  # 0022：route_reason 带规则名
-        self.assertFalse(result.used_agent)
-        self.assertFalse(result.hit)
-        self.assertEqual(result.reply_text, "你好呀，我是小 S")
-
-    def test_miss_non_trivial_still_uses_agent(self):
-        reply = FakeReply()
-        agent = FakeAgent()
-        result = self.pipeline(
-            laya=FakeLaya(route_result=miss_route(trivial=False)), reply=reply, agent=agent
-        ).process("讲个笑话")
-        self.assertEqual(len(agent.miss_calls), 1)
-        self.assertEqual(reply.calls, [])
-        self.assertTrue(result.used_agent)
-        self.assertEqual(result.route_reason, "索引为空")
-
-    def test_force_agent_overrides_trivial(self):
-        reply = FakeReply()
-        agent = FakeAgent()
-        result = self.pipeline(
-            laya=FakeLaya(route_result=self.trivial_miss()), reply=reply, agent=agent
-        ).process("你好", force_agent=True)
-        self.assertEqual(len(agent.miss_calls), 1)  # 显式强制优先于 trivial
-        self.assertEqual(reply.calls, [])
-        self.assertTrue(result.used_agent)
-        self.assertTrue(result.need_agent)
-
-    def test_trivial_divert_passes_history_to_reply(self):
-        history = [{"role": "user", "content": "在吗"}]
-        reply = FakeReply()
-        self.pipeline(
-            laya=FakeLaya(route_result=self.trivial_miss()), reply=reply
-        ).process("你好", history=history)
-        self.assertEqual(reply.calls[0]["history"], history)
-
-    def test_trivial_divert_uses_store_history_when_none_given(self):
-        self.store.append_turn("user", "上一句")
-        self.store.append_turn("assistant", "上一答")
-        reply = FakeReply()
-        self.pipeline(laya=FakeLaya(route_result=self.trivial_miss()), reply=reply).process("你好")
-        self.assertEqual(
-            reply.calls[0]["history"],
-            [{"role": "user", "content": "上一句"}, {"role": "assistant", "content": "上一答"}],
-        )
-
-    def test_hit_log_and_conversation_outcome_miss_trivial_llm(self):
-        self.pipeline(
-            laya=FakeLaya(route_result=self.trivial_miss()), reply=FakeReply()
-        ).process("你好")
-        self.assertEqual(self.store.recent_hits()[0]["outcome"], "miss_trivial_llm")
-        self.assertEqual(self.store.recent_turns()[-1]["outcome"], "miss_trivial_llm")
-
-    def test_trivial_divert_package_has_no_action_or_memory(self):
-        result = self.pipeline(
-            laya=FakeLaya(route_result=self.trivial_miss()), reply=FakeReply()
-        ).process("你好")
-        self.assertIsNone(result.package["action"])
-        self.assertIsNone(result.package["memory_id"])
-
-
-# ---- 0022 (R3 修正)：确定性寒暄判定（不依赖 Laya） ----
-
-class TestIsTrivialInput(unittest.TestCase):
-    def test_action_cues_veto(self):
-        for text in ("跟我挥挥手", "往前开一点", "左转", "抬头看天"):
-            self.assertEqual(is_trivial_input(text), (False, "action_cue"), text)
-
-    def test_pure_greetings(self):
-        for text in ("你好", "在吗", "早上好", "您好呀"):
-            self.assertEqual(is_trivial_input(text), (True, "greeting"), text)
-
-    def test_greeting_word_but_too_long(self):
-        self.assertEqual(
-            is_trivial_input("你好呀，今天天气非常好非常适合出去玩"),
-            (False, "default_agent"),
-        )
-
-    def test_simple_questions(self):
-        for text in ("今天天气怎么样？", "你叫什么名字？"):
-            self.assertEqual(is_trivial_input(text), (True, "simple_question"), text)
-
-    def test_question_with_memory_cue_not_trivial(self):
-        self.assertEqual(is_trivial_input("你还记得我叫什么吗？"), (False, "default_agent"))
-
-    def test_plain_statement_defaults_to_agent(self):
-        self.assertEqual(is_trivial_input("今天天气不错"), (False, "default_agent"))
-
-    def test_empty_or_blank_defaults_to_agent(self):
-        self.assertEqual(is_trivial_input(""), (False, "default_agent"))
-        self.assertEqual(is_trivial_input("   "), (False, "default_agent"))
-
-    def test_english_lowered_matching(self):
-        self.assertEqual(is_trivial_input("Hi"), (True, "greeting"))
-        self.assertEqual(is_trivial_input("HELLO"), (True, "greeting"))
-
-
-class TestTrivialDeterministicDivert(PipelineTestCase):
-    def test_empty_index_greeting_goes_to_llm_not_agent(self):
-        # 0019 短路问题的修复验证：空索引（不调 Laya 的 MISS）也照样按规则分流
-        reply = FakeReply(text="你好呀，我在呢")
-        agent = FakeAgent()
-        result = self.pipeline(
-            laya=FakeLaya(route_result=miss_route()), reply=reply, agent=agent
-        ).process("你好呀")
-        self.assertEqual(agent.miss_calls, [])
-        self.assertEqual(len(reply.calls), 1)
-        self.assertFalse(result.used_agent)
-        self.assertEqual(result.route_reason, "miss_trivial_llm:greeting")
-
-    def test_empty_index_action_request_goes_to_agent(self):
-        reply = FakeReply()
-        agent = FakeAgent()
-        result = self.pipeline(
-            laya=FakeLaya(route_result=miss_route()), reply=reply, agent=agent
-        ).process("往前开")
-        self.assertEqual(len(agent.miss_calls), 1)
-        self.assertEqual(reply.calls, [])
-        self.assertEqual(result.route_reason, "索引为空")
-
-    def test_route_reason_carries_rule_name(self):
-        result = self.pipeline(
-            laya=FakeLaya(route_result=miss_route()), reply=FakeReply()
-        ).process("在吗")
-        self.assertEqual(result.route_reason, "miss_trivial_llm:greeting")
-        result = self.pipeline(
-            laya=FakeLaya(route_result=miss_route()), reply=FakeReply()
-        ).process("今天天气怎么样？")
-        self.assertEqual(result.route_reason, "miss_trivial_llm:simple_question")
-
-    def test_force_agent_still_wins(self):
-        agent = FakeAgent()
-        result = self.pipeline(
-            laya=FakeLaya(route_result=miss_route()), reply=FakeReply(), agent=agent
-        ).process("你好", force_agent=True)
-        self.assertEqual(len(agent.miss_calls), 1)
-        self.assertTrue(result.used_agent)
-
-    def test_use_laya_trivial_requires_laya_confirmation(self):
-        # 二次确认开启：确定性判寒暄但 Laya 说非寒暄 → 走 agent
-        agent = FakeAgent()
-        self.pipeline(
-            laya=FakeLaya(route_result=miss_route(trivial=False)), reply=FakeReply(), agent=agent,
-            config={"laya": {"use_laya_trivial": True}},
-        ).process("你好")
-        self.assertEqual(len(agent.miss_calls), 1)
-        # 两者都为真 → 寒暄，走 LLM
-        agent2 = FakeAgent()
-        result2 = self.pipeline(
-            laya=FakeLaya(route_result=miss_route(trivial=True)), reply=FakeReply(), agent=agent2,
-            config={"laya": {"use_laya_trivial": True}},
-        ).process("你好")
-        self.assertEqual(agent2.miss_calls, [])
-        self.assertEqual(result2.route_reason, "miss_trivial_llm:greeting")
-
-    def test_use_laya_trivial_default_off_deterministic_alone(self):
-        # 默认关闭：route.trivial=False 也不影响确定性判定
-        agent = FakeAgent()
-        result = self.pipeline(
-            laya=FakeLaya(route_result=miss_route(trivial=False)), reply=FakeReply(), agent=agent
-        ).process("你好呀")
-        self.assertEqual(agent.miss_calls, [])
-        self.assertEqual(result.route_reason, "miss_trivial_llm:greeting")
-
-    def test_hit_log_outcome_still_miss_trivial_llm(self):
-        self.pipeline(laya=FakeLaya(route_result=miss_route()), reply=FakeReply()).process("你好")
-        self.assertEqual(self.store.recent_hits()[0]["outcome"], "miss_trivial_llm")
-
-
 # ---- 0021 (R6)：idle 间隔最短下限夹取 ----
 
 class TestNormalizeIdleInterval(unittest.TestCase):
@@ -734,6 +551,119 @@ class TestIdleIntervalClamp(PipelineTestCase):
         self.assertIsNone(pipeline.maybe_run_idle(now=1059.0))      # 59s < 60s → 不跑
         self.assertIsNotNone(pipeline.maybe_run_idle(now=1060.0))   # 60s → 跑
         self.assertEqual(len(agent.organize_calls), 2)
+
+
+# ---- 0027 (④)：带动作的回答都进记忆 ----
+
+def agent_action_result() -> dict:
+    return {
+        "reply_text": "我来学",
+        "action": wave_spec(),
+        "memory_id": None,
+        "index_path": "new/node",
+        "summary": "造了动作",
+        "steps": 1,
+        "steps_exhausted": False,
+        "changes": [],
+        "job_id": 1,
+    }
+
+
+class TestActionMemorized(PipelineTestCase):
+    def test_agent_action_without_memory_gets_memorized(self):
+        agent = FakeAgent(result=agent_action_result())
+        result = self.pipeline(
+            laya=FakeLaya(route_result=miss_route()), agent=agent
+        ).process("教我挥手")
+        self.assertIsNotNone(result.memory_id)
+        self.assertEqual(result.package["memory_id"], result.memory_id)  # package 同步回填
+        self.assertEqual(self.store.recent_hits()[0]["outcome"], "action_memorized")
+        memories = self.store.find_memories("action")
+        self.assertEqual(len(memories), 1)
+        self.assertEqual(memories[0]["action"]["name"], "wave")
+        self.assertEqual(memories[0]["reply_text"], "我来学")
+        self.assertEqual(memories[0]["keywords"], "")  # keywords 留空
+
+    def test_fallback_action_index_created(self):
+        agent = FakeAgent(result=agent_action_result())
+        self.pipeline(laya=FakeLaya(route_result=miss_route()), agent=agent).process("教我挥手")
+        self.assertIsNotNone(self.store.get_index("action"))  # 兜底索引被正确创建
+
+    def test_memorized_memory_title_from_reply_and_findable(self):
+        agent = FakeAgent(result=agent_action_result())
+        self.pipeline(laya=FakeLaya(route_result=miss_route()), agent=agent).process("教我挥手")
+        memories = self.store.find_memories("action")
+        self.assertEqual(memories[0]["title"], "我来学")  # 回复前 20 字作标题
+
+    def test_miss_without_action_does_not_memorize(self):
+        before = self.store.stats()["memories"]
+        agent = FakeAgent()  # AGENT_RESULT：action=None
+        self.pipeline(laya=FakeLaya(route_result=miss_route()), agent=agent).process("讲个笑话")
+        self.assertEqual(self.store.stats()["memories"], before)  # 数量不变
+
+    def test_hit_with_new_action_updates_memory_not_create(self):
+        self.store.ensure_path(["greeting", "hello"], description="说你好")
+        mid = self.store.create_memory("greeting/hello", "问好", reply_text="你好呀")
+        before = self.store.stats()["memories"]
+        route = RouteResult(hit=True, path="greeting/hello", memory=make_memory(mid=mid, action=None),
+                            confidence=0.9, need_agent=True, trace=[], reason="命中但超范围")
+        agent = FakeAgent(result={**AGENT_RESULT, "action": wave_spec(), "memory_id": None})
+        result = self.pipeline(laya=FakeLaya(route_result=route), agent=agent).process("你好")
+        self.assertEqual(self.store.stats()["memories"], before)          # 不新建
+        updated = self.store.get_memory(mid)
+        self.assertEqual(updated["action"]["name"], "wave")               # action 已更新
+        self.assertEqual(updated["reply_text"], "我来学")                 # reply_text 同步
+        self.assertEqual(result.memory_id, mid)
+
+    def test_hit_with_same_action_no_rewrite(self):
+        self.store.ensure_path(["greeting", "hello"], description="说你好")
+        mid = self.store.create_memory("greeting/hello", "问好", reply_text="你好呀", action=wave_spec())
+        route = RouteResult(hit=True, path="greeting/hello", memory=make_memory(mid=mid, action=wave_spec()),
+                            confidence=0.9, need_agent=False, trace=[], reason="命中")
+        result = self.pipeline(laya=FakeLaya(route_result=route)).process("你好")
+        self.assertEqual(result.memory_id, mid)
+        self.assertEqual(self.store.recent_hits()[0]["outcome"], "hit")   # 相同动作不标记
+        self.assertEqual(self.store.get_memory(mid)["action"]["name"], "wave")
+
+    def test_memorize_failure_does_not_raise(self):
+        agent = FakeAgent(result=agent_action_result())
+        with mock.patch.object(self.store, "create_memory", side_effect=ValueError("boom")):
+            result = self.pipeline(
+                laya=FakeLaya(route_result=miss_route()), agent=agent
+            ).process("教我挥手")
+        self.assertIn("action_memorize_failed", result.route_reason)
+        self.assertIsNone(result.memory_id)
+        self.assertEqual(result.reply_text, "我来学")  # 照常返回结果，不抛
+
+    def test_force_agent_path_also_memorizes(self):
+        agent = FakeAgent(result=agent_action_result())
+        result = self.pipeline(
+            laya=FakeLaya(route_result=miss_route()), agent=agent
+        ).process("你好", force_agent=True)
+        self.assertIsNotNone(result.memory_id)
+        self.assertEqual(self.store.recent_hits()[0]["outcome"], "action_memorized")
+
+
+# ---- 0027 (⑤)：撤销寒暄短路，MISS 一律走 agent ----
+
+class TestMissAlwaysAgent(PipelineTestCase):
+    def test_miss_greeting_goes_to_agent(self):
+        reply = FakeReply()
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=miss_route()), reply=reply, agent=agent
+        ).process("你好呀")
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertEqual(reply.calls, [])
+        self.assertTrue(result.used_agent)
+        self.assertEqual(result.route_reason, "索引为空")  # 不再出现 miss_trivial_llm
+
+    def test_miss_greeting_empty_index_goes_to_agent(self):
+        # laya=None：真实客户端 + 空索引短路 MISS，也不再有 LLM 直答
+        agent = FakeAgent()
+        result = self.pipeline(laya=None, agent=agent).process("你好呀")
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertTrue(result.used_agent)
 
 
 if __name__ == "__main__":

@@ -27,13 +27,11 @@ def laya_answer(
     probabilities: dict | None = None,
     need_agent: float = 0.0,
     omit_probabilities: bool = False,
-    trivial: float = 0.0,
 ) -> dict:
     """One /decide response body shaped like laya_service's.
 
     ``omit_probabilities=True`` builds a bucket WITHOUT the probabilities key
-    to exercise the degraded gate path (design §4.6).  ``trivial`` is the
-    0019 (R3) noul probability for the same-batch trivial question.
+    to exercise the degraded gate path (design §4.6).
     """
     bucket = {"type": "choice", "choice": choice, "confidence": confidence}
     if not omit_probabilities:
@@ -45,7 +43,6 @@ def laya_answer(
         "answers": {
             "bucket": bucket,
             "need_agent": {"type": "noul", "noul": need_agent},
-            "trivial": {"type": "noul", "noul": trivial},
         },
         "routing": {"model": "multilingual", "reason": "test"},
         "shortlist": None,
@@ -511,8 +508,6 @@ class TestConfig(StoreTestCase):
                 "min_top_prob": 0.25,
                 "min_margin_ratio": 1.5,
                 "need_agent_threshold": 0.5,
-                "trivial_llm_threshold": 0.5,  # 0019 (R3)
-                "use_laya_trivial": False,  # 0022 (R3 修正)：noul 寒暄判定默认关闭
                 "shortlist_k": 20,
                 "use_shortlist": True,
                 "confidence_threshold": 0.45,  # legacy, readable, unused in gating
@@ -560,10 +555,9 @@ class TestErrorPropagation(StoreTestCase):
             self.route([LayaError("laya service unreachable: refused")])
 
     def test_route_result_type_is_dataclass_fields(self):
-        # 0019 (R3)：新增 trivial 字段（末尾，默认 False），字段清单同步扩展
         self.assertEqual(
             [f.name for f in RouteResult.__dataclass_fields__.values()],
-            ["hit", "path", "memory", "confidence", "need_agent", "trace", "reason", "trivial"],
+            ["hit", "path", "memory", "confidence", "need_agent", "trace", "reason"],
         )
 
 
@@ -589,90 +583,6 @@ class TestLoadConfig(unittest.TestCase):
                 json.dump({"server": {}}, fh)
             config = load_config(path)
         self.assertEqual(config, DEFAULT_CONFIG)
-
-
-class TestTrivial(StoreTestCase):
-    """0022 (R3 修正)：Laya 的 noul 寒暄判定默认关闭；use_laya_trivial=true 时
-    才随同一批发问（无额外调用），供 pipeline 作二次确认。"""
-
-    LAYA_TRIVIAL_ON = {"use_laya_trivial": True}
-
-    def test_laya_trivial_disabled_by_default(self):
-        build_tree(self.store)
-        result = self.route([laya_answer("greeting", 0.2, trivial=0.9)])
-        self.assertFalse(result.hit)
-        self.assertFalse(result.trivial)  # 恒为 False，哪怕答案里给了 0.9
-        questions = self.fake.calls[0]["questions"]
-        self.assertNotIn("trivial", questions)  # 默认不发 trivial 问题
-        self.assertIn("bucket", questions)
-        self.assertIn("need_agent", questions)
-        self.assertEqual(result.trace[0]["trivial_prob"], 0.0)
-
-    def test_trivial_question_in_same_batch_no_extra_call(self):
-        self.store.create_index("hello", "hello", "说你好")
-        self.store.create_memory("hello", "问好", reply_text="你好呀")
-        result = self.route([laya_answer("hello", 0.9, trivial=0.9)], config=self.LAYA_TRIVIAL_ON)
-        self.assertTrue(result.hit)
-        self.assertEqual(len(self.fake.calls), 1)  # 单层仍只有一次 /decide
-        questions = self.fake.calls[0]["questions"]
-        self.assertIn("bucket", questions)
-        self.assertIn("need_agent", questions)
-        self.assertEqual(questions["trivial"]["type"], "noul")
-        self.assertIn("寒暄", questions["trivial"]["instructions"])
-
-    def test_trivial_true_when_prob_meets_threshold(self):
-        build_tree(self.store)
-        result = self.route(
-            [laya_answer("greeting", 0.2, trivial=0.9)], config=self.LAYA_TRIVIAL_ON
-        )
-        self.assertFalse(result.hit)  # 低概率路由 → MISS
-        self.assertTrue(result.trivial is True)  # MISS 也把 trivial 带出
-
-    def test_trivial_boundary_equals_threshold_is_true(self):
-        build_tree(self.store)
-        result = self.route(
-            [laya_answer("greeting", 0.2, trivial=0.5)], config=self.LAYA_TRIVIAL_ON
-        )
-        self.assertFalse(result.hit)
-        self.assertTrue(result.trivial)  # >= 阈值即算
-
-    def test_trivial_false_below_threshold(self):
-        build_tree(self.store)
-        result = self.route(
-            [laya_answer("greeting", 0.2, trivial=0.3)], config=self.LAYA_TRIVIAL_ON
-        )
-        self.assertFalse(result.hit)
-        self.assertFalse(result.trivial)
-
-    def test_trivial_threshold_configurable(self):
-        build_tree(self.store)
-        result = self.route(
-            [laya_answer("greeting", 0.2, trivial=0.9)],
-            config={"trivial_llm_threshold": 0.95, "use_laya_trivial": True},
-        )
-        self.assertFalse(result.hit)
-        self.assertFalse(result.trivial)  # 0.9 < 0.95
-
-    def test_trivial_carried_on_leaf_without_memory_miss(self):
-        build_tree(self.store)
-        result = self.route(
-            [laya_answer("motion", 0.9, trivial=0.8), laya_answer("back", 0.9, trivial=0.8)],
-            config=self.LAYA_TRIVIAL_ON,
-        )
-        self.assertFalse(result.hit)
-        self.assertEqual(result.reason, "叶子下没有记忆")
-        self.assertTrue(result.trivial)
-
-    def test_trace_carries_trivial_prob(self):
-        build_tree(self.store)
-        result = self.route(
-            [laya_answer("greeting", 0.2, trivial=0.77)], config=self.LAYA_TRIVIAL_ON
-        )
-        self.assertEqual(result.trace[0]["trivial_prob"], 0.77)
-
-    def test_route_result_trivial_defaults_false(self):
-        result = RouteResult(hit=False, path=None, memory=None, confidence=0.0, need_agent=False)
-        self.assertIs(result.trivial, False)
 
 
 if __name__ == "__main__":

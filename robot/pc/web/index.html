@@ -23,11 +23,11 @@
     <!-- 整机（0014 重构）：头（240×240 圆屏）≈ 整体高度 1/3，方形大机身压在
          两条对称履带上，双臂两段式从肩部向外下方伸出、末端夹爪。
          圆屏是机器人的纯眼睛脸（0017 去嘴），渲染完全由 expression spec 驱动。 -->
-    <svg id="robot-svg" viewBox="-10 0 340 640" role="img" aria-label="小 S 机器人整机">
+    <svg id="robot-svg" viewBox="-10 0 340 640" preserveAspectRatio="xMidYMid meet" role="img" aria-label="小 S 机器人整机">
       <defs>
         <clipPath id="face-clip"><circle cx="160" cy="120" r="118"/></clipPath>
         <radialGradient id="screen-vignette" cx="50%" cy="45%" r="68%">
-          <stop offset="55%" stop-color="rgba(0,0,0,0)"/>
+          <stop offset="75%" stop-color="rgba(0,0,0,0)"/>
           <stop offset="100%" stop-color="rgba(0,0,0,0.5)"/>
         </radialGradient>
       </defs>
