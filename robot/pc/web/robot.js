@@ -202,16 +202,16 @@ async function api(method, path, body) {
 
 /* ================= 眼睛屏渲染（完全由 expression spec 驱动，0017 起纯眼睛脸） ================= */
 
-const EYE_BALL_RX = 18;   // 0014：五官相对圆屏放大 ~40%
-const EYE_BALL_RY = 25;
-const PUPIL_REACH = 9;
+const EYE_BALL_RX = 22;   // 0014 放大 ~40%；0025 再放大 ~1.22× 并下移居中（去嘴后脸部留白）
+const EYE_BALL_RY = 31;
+const PUPIL_REACH = 11;
 
 const EYE_SHAPE_PATHS = {
-  arc_up: "M -17 9 Q 0 -12 17 9",
-  arc_down: "M -17 -6 Q 0 14 17 -6",
-  line: "M -17 0 L 17 0",
-  star: "M0,-21 L6.1,-8.5 20,-7.8 9.3,2 12.6,16.3 0,8.3 -12.6,16.3 -9.3,2 -20,-7.8 -6.1,-8.5 Z",
-  heart: "M 0 15 C -19 2.5 -16 -16 -5 -16 C -1.3 -16 0 -12.5 0 -11 C 0 -12.5 1.3 -16 5 -16 C 16 -16 19 2.5 0 15 Z",
+  arc_up: "M -21 11 Q 0 -15 21 11",
+  arc_down: "M -21 -7.5 Q 0 17.5 21 -7.5",
+  line: "M -21 0 L 21 0",
+  star: "M0,-26.2 L7.6,-10.6 25,-9.8 11.6,2.5 15.8,20.4 0,10.4 -15.8,20.4 -11.6,2.5 -25,-9.8 -7.6,-10.6 Z",
+  heart: "M 0 18.8 C -23.8 3.1 -20 -20 -6.2 -20 C -1.6 -20 0 -15.6 0 -13.8 C 0 -15.6 1.6 -20 6.2 -20 C 20 -20 23.8 3.1 0 18.8 Z",
 };
 
 function renderEye(side, eyes, color) {
@@ -271,7 +271,7 @@ const trackOffsets = { left: 0, right: 0 };
 
 function buildTrackRibs(id, x1, x2) {
   const group = document.getElementById(id);
-  for (let y = 466; y <= 606; y += 16) {
+    for (let y = 460; y <= 604; y += 16) {
     const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
     line.setAttribute("x1", String(x1));
     line.setAttribute("x2", String(x2));
@@ -335,8 +335,8 @@ function applyState(state) {
   }
 }
 
-buildTrackRibs("track-left-ribs", 42, 122);
-buildTrackRibs("track-right-ribs", 198, 278);
+buildTrackRibs("track-left-ribs", 54, 130);
+buildTrackRibs("track-right-ribs", 210, 286);
 
 /* ================= 主循环：动作播放 + 表情播放 + 待机行为 ================= */
 
