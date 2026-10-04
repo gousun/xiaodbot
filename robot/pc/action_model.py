@@ -59,6 +59,16 @@ TRACK_MIN = -1.0
 TRACK_MAX = 1.0
 TRACK_NEUTRAL = 0.0
 
+# 0020 (R2)：动作能力边界（用户口径），供 agent 的 system prompt / build_action
+# 工具描述拼接，避免两处文案漂移。校验仍以 JOINTS/TRACKS 为准（语义不变）。
+JOINT_RULES_TEXT = (
+    "动作能力（硬性规则）：整机只有 5 个关节——left_arm_abduct / left_arm_lift / "
+    "right_arm_abduct / right_arm_lift / head_lift，角度范围 0-180（90 为中立）。"
+    "手臂可任意角度外展+上抬；头只能俯仰上抬（head_lift），不能左右转头，"
+    "没有 head_yaw / waist 之类的自由度，不要发明不存在的关节。"
+    "另有左右履带两个通道：linear（前后，-1.0..1.0）与 turn（转向，-1.0..1.0）。"
+)
+
 # --- spec fields ---
 FIELD_NAME = "name"
 FIELD_LABEL = "label"

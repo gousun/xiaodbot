@@ -50,6 +50,7 @@
     "min_top_prob": 0.25,
     "min_margin_ratio": 1.5,
     "need_agent_threshold": 0.5,
+    "trivial_llm_threshold": 0.5,
     "shortlist_k": 20,
     "use_shortlist": true,
     "unavailable_policy": "agent"

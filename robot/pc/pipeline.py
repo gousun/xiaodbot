@@ -10,8 +10,8 @@ Wires the four modules together:
       Laya unreachable -> degrade per config laya.unavailable_policy
                           ("agent" default, or "reply"); NEVER raises (§4.5)
 
-Every process() writes a hit_log row (outcome: hit / miss / agent_created /
-laya_unavailable) and returns a :class:`ProcessResult` carrying the §8
+Every process() writes a hit_log row (outcome: hit / miss / miss_trivial_llm /
+agent_created / laya_unavailable) and returns a :class:`ProcessResult` carrying the §8
 ``reply.package`` dict ready for the device.
 
 All four dependencies are injectable (test doubles); the ``clock`` callable
@@ -31,7 +31,7 @@ from typing import Any, Callable, Mapping
 import action_model
 import expression_model
 import protocol
-from agent_brain import AgentBrain, should_run_idle
+from agent_brain import AgentBrain, normalize_idle_interval, should_run_idle
 from laya_client import LayaClient, LayaError
 from llm_reply import ReplyGenerator
 from memory_store import MemoryStore
@@ -98,6 +98,49 @@ def _to_iso(value: Any) -> str:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return datetime.now().isoformat(timespec="seconds")
+
+
+# --- 0022 (R3 修正)：确定性寒暄/简单问题判定 ---------------------------------
+# 0019 用 Laya noul 判「是不是寒暄」实测不可靠（方向会反，见
+# .agent-bridge/inbox/0019-r3-finding.md），改为纯规则：子串匹配、不分词、
+# 英文统一 lower；动作线索词一票否决，防止动作请求被当寒暄只回话不做动作。
+
+ACTION_CUES: tuple[str, ...] = (
+    "挥手", "挥挥", "招招", "招手", "摆手", "前进", "往前", "后退", "往后",
+    "左转", "右转", "转圈", "停下", "抬手", "抬头", "低头", "点头", "摇头",
+    "伸手", "举起", "外展", "过来", "过去", "转向", "走一走", "开过去",
+)
+GREETING_WORDS: tuple[str, ...] = (
+    "你好", "您好", "嗨", "哈喽", "在吗", "在不在", "早上好", "中午好",
+    "下午好", "晚上好", "晚安", "再见", "拜拜", "谢谢",
+    "hi", "hello", "hey",  # 英文（文本统一 lower 后子串匹配）
+)
+MEMORY_CUES: tuple[str, ...] = ("记住", "我叫", "我喜欢", "我的", "帮我记", "别忘了")
+
+GREETING_MAX_LEN = 12
+QUESTION_MAX_LEN = 30
+
+
+def is_trivial_input(text: Any) -> tuple[bool, str]:
+    """确定性判定这句话是否寒暄/可直接回答的普通问题。返回 (是否寒暄, 规则名)。
+
+    规则按顺序：
+      1. 命中 ``ACTION_CUES`` 任一 → 一票否决 ``(False, "action_cue")``；
+      2. 纯招呼：命中 ``GREETING_WORDS`` 且去空白后长度 <= 12 → ``(True, "greeting")``；
+      3. 简单提问：以 ？/? 结尾、长度 <= 30、不含 ``MEMORY_CUES`` → ``(True, "simple_question")``；
+      4. 其余（含空串/纯空白）→ ``(False, "default_agent")``。
+    """
+    lowered = str(text or "").strip().lower()
+    for cue in ACTION_CUES:
+        if cue in lowered:
+            return False, "action_cue"
+    for word in GREETING_WORDS:
+        if word in lowered and len(lowered) <= GREETING_MAX_LEN:
+            return True, "greeting"
+    if lowered.endswith(("？", "?")) and len(lowered) <= QUESTION_MAX_LEN:
+        if not any(cue in lowered for cue in MEMORY_CUES):
+            return True, "simple_question"
+    return False, "default_agent"
 
 
 class ProcessingPipeline:
@@ -216,10 +259,24 @@ class ProcessingPipeline:
             trace = list(route.trace or [])
             route_reason = route.reason or ""
             need_agent = bool(force_agent or route.need_agent)
-            outcome = "miss"
-            used_agent = True
-            agent_result = self._ensure_agent().handle_miss(text, history=history)
-            reply_text, action, expression, memory_id, route_path = _take_agent_result(agent_result)
+            # 0022 (R3 修正)：寒暄/简单询问改用确定性规则判定（不依赖 Laya，索引为空的
+            # 短路 MISS 也能判）；use_laya_trivial=true 时 Laya 判定作为二次确认
+            #（两者都为真才算寒暄）。force_agent 显式强制仍然优先。
+            trivial, rule = is_trivial_input(text)
+            if trivial and self._config["laya"].get("use_laya_trivial") and not route.trivial:
+                trivial = False
+            if trivial and not force_agent:
+                outcome = "miss_trivial_llm"
+                route_reason = "miss_trivial_llm:" + rule
+                history_arg = history if history is not None else self._recent_history(user_turn_id)
+                reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
+                    text, memory=None, history=history_arg
+                )
+            else:
+                outcome = "miss"
+                used_agent = True
+                agent_result = self._ensure_agent().handle_miss(text, history=history)
+                reply_text, action, expression, memory_id, route_path = _take_agent_result(agent_result)
 
         ended = self._clock()
         latency_ms = int((ended - started) * 1000)
@@ -386,11 +443,11 @@ class ProcessingPipeline:
     # --- idle organizing ----------------------------------------------------------
 
     def maybe_run_idle(self, now: Any = None) -> dict | None:
-        """§6 空闲整理：到点（agent.idle_interval_sec，默认 600）才调 organize。"""
+        """§6 空闲整理：到点（agent.idle_interval_sec，最短 60、默认 600，0021 统一夹取）才调 organize。"""
         if now is None:
             now = self._clock()
         now_iso = _to_iso(now)
-        interval = self._config["agent"].get("idle_interval_sec", DEFAULT_IDLE_INTERVAL_SEC)
+        interval = normalize_idle_interval(self._config["agent"].get("idle_interval_sec"))
         if not should_run_idle(self._last_idle_ts, now_iso, interval):
             return None
         result = self._ensure_agent().organize("idle")

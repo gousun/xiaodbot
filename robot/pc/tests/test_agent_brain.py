@@ -19,6 +19,7 @@ from agent_brain import (
     AGENT_TOOLS,
     AgentBrain,
     AgentLLMError,
+    DEFAULT_MISS_REPLY,
     should_run_idle,
 )
 from memory_store import MemoryStore
@@ -493,6 +494,205 @@ class TestExpressionTools(AgentTestCase):
         self.assertIn("上次表情", user_content)
         self.assertIn('"name": "happy"', user_content)
         self.assertIn("build_expression", user_content)
+
+
+# ---- 0018：空闲整理索引路径 bug + finish reply_text/summary 回归 ----
+
+def collect_tree_paths(nodes: list) -> list:
+    """递归收集一棵 roots 树里出现过的全部 path。"""
+    paths = []
+    for node in nodes:
+        paths.append(node.get("path"))
+        paths.extend(collect_tree_paths(node.get("children") or []))
+    return paths
+
+
+class TestIndexPathHygiene(AgentTestCase):
+    """0018 A：模型拿到的每个 path 都必须真实可用；坏路径回错误字符串且不抛。"""
+
+    def test_list_index_tree_has_no_virtual_root(self):
+        self.store.create_index("greeting", "greeting", "打招呼类")
+        self.store.create_index("greeting/hello", "hello", "说你好")
+        brain, fake = self.brain(
+            script=[assistant(None, [tool_call("c1", "list_index_tree")]), assistant("看过了")]
+        )
+        brain.run("看看索引")
+        payload = json.loads(tool_messages(fake.calls[-1])[0]["content"])
+        self.assertTrue(payload["ok"])
+        self.assertIn("memory_count", payload)
+        all_paths = collect_tree_paths(payload["roots"])
+        self.assertNotIn("", all_paths)  # 合成根（path=""）不得再出现
+        self.assertIn("greeting", all_paths)
+        self.assertIn("greeting/hello", all_paths)
+
+    def test_update_index_node_empty_path_errors_without_raising(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "update_index_node", path="", label="x")]),
+                assistant("好的，我换个真实路径"),
+            ]
+        )
+        result = brain.run("整理")  # 不抛、循环继续
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn('"error"', content)
+        self.assertIn("path is required", content)
+        self.assertEqual(result["reply_text"], "好的，我换个真实路径")
+
+    def test_update_index_node_root_path_errors_without_raising(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "update_index_node", path="root", label="x")]),
+                assistant("root 不存在，我先列一下索引"),
+            ]
+        )
+        result = brain.run("整理")  # 循环继续，不抛
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn('"error"', content)
+        self.assertIn("index node does not exist", content)
+        self.assertEqual(result["reply_text"], "root 不存在，我先列一下索引")
+
+    def test_organize_summary_reports_tool_failures(self):
+        self.store.create_index("greeting", "greeting", "打招呼类")
+        self.store.create_index("greeting/hello", "hello", "")
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "update_index_node", path="root", label="x")]),
+                assistant(None, [tool_call("c2", "update_index_node", path="greeting/hello", description="说你好")]),
+                assistant("整理好了", [tool_call("c3", "finish", summary="补了 1 条描述")]),
+            ]
+        )
+        result = brain.organize(trigger="idle")
+        self.assertEqual(result["tool_failures"], 1)
+        self.assertEqual(result["summary"], "补了 1 条描述（本次 1 次工具调用失败）")
+        self.assertEqual(self.store.get_index("greeting/hello")["description"], "说你好")
+        self.assertIn("本次 1 次工具调用失败", self.store.recent_agent_jobs()[0]["summary"])
+
+
+class TestFinishReplyContract(AgentTestCase):
+    """0018 B：reply_text 只能来自 finish.reply_text 或收尾 content，绝不拿 summary。"""
+
+    def test_finish_reply_and_summary_kept_separate(self):
+        brain, _ = self.brain(
+            script=[assistant(None, [tool_call("c1", "finish", reply_text="你好呀，我是小 S",
+                                               summary="新建了 greeting/hello 记忆")])]
+        )
+        result = brain.run("你好")
+        self.assertEqual(result["reply_text"], "你好呀，我是小 S")
+        self.assertEqual(result["summary"], "新建了 greeting/hello 记忆")
+        self.assertNotEqual(result["reply_text"], result["summary"])
+
+    def test_summary_never_becomes_reply_text(self):
+        meta = "用户只是打招呼，判定不值得建新记忆，直接简短回复"
+        brain, _ = self.brain(script=[assistant(None, [tool_call("c1", "finish", summary=meta)])])
+        result = brain.run("你好")
+        self.assertNotEqual(result["reply_text"], meta)
+        self.assertEqual(result["reply_text"], DEFAULT_MISS_REPLY)
+        self.assertEqual(result["summary"], meta)
+
+    def test_finish_without_reply_uses_last_content(self):
+        brain, _ = self.brain(
+            script=[assistant("你好呀，见到你真开心", [tool_call("c1", "finish", summary="没建记忆")])]
+        )
+        result = brain.run("你好")
+        self.assertEqual(result["reply_text"], "你好呀，见到你真开心")
+        self.assertEqual(result["summary"], "没建记忆")
+        self.assertNotEqual(result["reply_text"], result["summary"])
+
+    def test_no_reply_no_content_falls_back_to_default(self):
+        brain, _ = self.brain(script=[assistant(None, [tool_call("c1", "finish", summary="ok")])])
+        result = brain.handle_miss("在吗")  # content=None → last_content 为空
+        self.assertEqual(result["reply_text"], DEFAULT_MISS_REPLY)
+
+    def test_finish_schema_requires_reply_text(self):
+        finish = next(t for t in AGENT_TOOLS if t["function"]["name"] == "finish")
+        self.assertIn("reply_text", finish["function"]["parameters"]["required"])
+        self.assertNotIn("summary", finish["function"]["parameters"]["required"])
+
+    def test_regenerate_reply_comes_from_reply_text(self):
+        brain, _ = self.brain(
+            script=[assistant(None, [tool_call("c1", "finish", reply_text="换成点头啦，再看一次～",
+                                               summary="用 build_action 重新生成了点头动作")])]
+        )
+        result = brain.regenerate("还是挥手吧", {"name": "wave"}, feedback="太僵硬")
+        self.assertEqual(result["reply_text"], "换成点头啦，再看一次～")
+        self.assertNotEqual(result["reply_text"], result["summary"])
+
+
+# ---- 0020：动作规则写死（R2）+ memory_created 显式回传（R1） ----
+
+class TestActionRules(AgentTestCase):
+    def test_system_prompt_contains_joint_rules(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.run("你好")
+        system_content = fake.calls[0][0]["content"]
+        self.assertIn("left_arm_abduct", system_content)
+        self.assertIn("head_lift", system_content)
+        self.assertIn("head_yaw", system_content)  # 规则里明确点名“没有 head_yaw”
+        self.assertIn("linear", system_content)
+
+    def test_build_action_tool_description_contains_joint_rules(self):
+        build_action = next(t for t in AGENT_TOOLS if t["function"]["name"] == "build_action")
+        description = build_action["function"]["description"]
+        self.assertIn("head_yaw", description)
+        self.assertIn("head_lift", description)
+
+    def test_build_action_head_yaw_spec_returns_error_not_raise(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "build_action", description="转头看左边",
+                                           spec={"name": "yaw", "duration_ms": 500,
+                                                 "keyframes": [{"t": 0, "joints": {"head_yaw": 90}}]})]),
+                assistant("我做不到左右转头，只能抬头低头"),
+            ]
+        )
+        result = brain.run("把头转向左边")  # 不抛、循环继续
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn('"validation_errors"', content)
+        self.assertIn("head_yaw", content)
+        self.assertIsNone(result["action"])
+        self.assertEqual(result["reply_text"], "我做不到左右转头，只能抬头低头")
+
+
+class TestMemoryCreatedFlag(AgentTestCase):
+    def test_reply_only_run_reports_memory_created_false(self):
+        before = self.store.stats()["memories"]
+        brain, _ = self.brain(
+            script=[assistant(None, [tool_call("c1", "finish", reply_text="你好呀，我在呢",
+                                               summary="寒暄，不值得建记忆")])]
+        )
+        result = brain.handle_miss("你好呀")
+        self.assertIs(result["memory_created"], False)
+        self.assertIsNone(result["memory_id"])
+        self.assertEqual(self.store.stats()["memories"], before)  # store 没新增
+
+    def test_create_memory_run_reports_memory_created_true(self):
+        before = self.store.stats()["memories"]
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "create_index_node", path="greeting/wave", label="wave", description="挥手打招呼")]),
+                assistant(None, [tool_call("c2", "create_memory", index_path="greeting/wave", title="挥手问好", reply_text="你好呀")]),
+                assistant(None, [tool_call("c3", "finish", reply_text="你好呀，很高兴见到你", summary="新建挥手记忆")]),
+            ]
+        )
+        result = brain.handle_miss("挥手跟我说你好")
+        self.assertIs(result["memory_created"], True)
+        self.assertIsNotNone(result["memory_id"])
+        self.assertEqual(self.store.stats()["memories"], before + 1)
+        self.assertEqual(self.store.find_memories("greeting/wave")[0]["title"], "挥手问好")
+
+    def test_memory_creation_visible_in_job_transcript(self):
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "create_index_node", path="g", label="g", description="G")]),
+                assistant(None, [tool_call("c2", "create_memory", index_path="g", title="t")]),
+                assistant("好", [tool_call("c3", "finish", reply_text="好", summary="建了记忆")]),
+            ]
+        )
+        result = brain.run("记一下")
+        job = self.store.recent_agent_jobs()[0]
+        self.assertEqual(job["id"], result["job_id"])
+        self.assertIn("create_memory", job["transcript"])
+        self.assertIn(str(result["memory_id"]), job["transcript"])  # transcript 可复盘
 
 
 if __name__ == "__main__":

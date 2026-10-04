@@ -51,6 +51,9 @@ AGENT_SYSTEM_PROMPT = (
     "给用户的回复要短、口语化，通常 50 字以内。"
     "回复要配一个合适的表情：可调用 build_expression 生成，或在 create_memory/update_memory "
     "的 expression 参数里直接用内置表情名；表情要跟语气一致。"
+    "索引路径形如 greeting/hello（斜杠分层），没有 root 这种节点，也不能为空；"
+    "改动或查看索引前必须先调 list_index_tree，只能使用其返回里出现过的 path。"
+    + action_model.JOINT_RULES_TEXT  # 0020 (R2)：关节/履带能力边界写死，单一来源
 )
 TRIGGER_INSTRUCTIONS: dict[str, str] = {
     "miss": "用户刚才的话没有命中任何记忆。请判断是否值得建新记忆：值得就建索引+记忆+动作；不值得就直接简短回复。收尾**必须**调用 finish：reply_text 写「你要直接对用户说的那句话」（口语、50 字以内、不要提记忆/索引/工具这些内部词），summary 写你做了什么改动。",
@@ -207,7 +210,12 @@ def _tool(name: str, description: str, properties: dict[str, Any], required: lis
 
 
 AGENT_TOOLS: list[dict] = [
-    _tool("list_index_tree", "列出整个记忆索引树（嵌套结构，含每个节点的记忆数）", {}),
+    _tool(
+        "list_index_tree",
+        "列出全部真实索引节点（roots 列表，每个节点带 path/label/description/children/memory_count；"
+        "不含虚拟根节点，返回里出现的每个 path 都可直接用于 get/update）",
+        {},
+    ),
     _tool(
         "search_memory",
         "按关键词子串搜索记忆条目",
@@ -228,7 +236,8 @@ AGENT_TOOLS: list[dict] = [
     ),
     _tool(
         "update_index_node",
-        "更新索引节点的 label/description",
+        "更新索引节点的 label/description；path 必须是 list_index_tree 返回里出现过的"
+        "真实路径（形如 greeting/hello；没有 root 这种节点，也不能为空）",
         {"path": {"type": "string"}, "label": {"type": "string"}, "description": {"type": "string"}},
         ["path"],
     ),
@@ -267,7 +276,9 @@ AGENT_TOOLS: list[dict] = [
     _tool("delete_memory", "删除一条记忆", {"memory_id": {"type": "integer"}}, ["memory_id"]),
     _tool(
         "build_action",
-        "生成动作：先用内置动作做基底（name_hint 指定，或按 description 语义挑选），可用 spec 覆盖关键帧；产出必须通过校验，不通过会把错误列表返回给你重试",
+        "生成动作：先用内置动作做基底（name_hint 指定，或按 description 语义挑选），"
+        "可用 spec 覆盖关键帧；产出必须通过校验，不通过会把错误列表返回给你重试。"
+        + action_model.JOINT_RULES_TEXT,  # 0020 (R2)：能力边界单一来源
         {
             "description": {"type": "string", "description": "想要的动作描述"},
             "name_hint": {"type": "string", "description": "内置动作名提示（wave/nod/forward…）"},
@@ -359,6 +370,25 @@ def should_run_idle(last_run_ts: Any, now_ts: Any, interval_sec: Any) -> bool:
         return True
     now = _to_datetime(now_ts) or datetime.now()
     return (now - last).total_seconds() >= interval
+
+
+# 0021 (R6)：idle 整理触发间隔的默认值与最短下限——错填小值会频繁整理烧额度。
+MIN_IDLE_INTERVAL_SEC = 60
+DEFAULT_IDLE_INTERVAL_SEC = 600
+
+
+def normalize_idle_interval(value: Any) -> int:
+    """Idle 间隔归一化：非法/缺失 → 默认 600；数字（含数字字符串）先取整；
+    小于 60 夹到 60。bool 一律视为非法。"""
+    if isinstance(value, bool):
+        return DEFAULT_IDLE_INTERVAL_SEC
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return DEFAULT_IDLE_INTERVAL_SEC
+    if number < MIN_IDLE_INTERVAL_SEC:
+        return MIN_IDLE_INTERVAL_SEC
+    return number
 
 
 def load_agent_config(config: Mapping[str, Any] | None = None, path: str = "config.json") -> dict:
@@ -549,8 +579,10 @@ class AgentBrain:
         action: dict | None = None
         expression: dict | None = None
         memory_id: int | None = None
+        memory_created = False  # 0020 (R1)：本次循环 create_memory 是否成功
         index_path: str | None = None
         changes: list[dict] = []
+        tool_failures = 0  # 0018：统计返回 error 的工具调用，organize 收尾写进 summary
         steps_exhausted = False
         while not finished:
             if steps >= self._max_steps:
@@ -577,6 +609,8 @@ class AgentBrain:
                     parsed = {}
                 if not isinstance(parsed, dict):
                     parsed = {}
+                if parsed.get("error"):
+                    tool_failures += 1
                 if name == "finish":
                     finished = True
                     finish_summary = _clean_str(parsed.get("summary"))
@@ -584,6 +618,7 @@ class AgentBrain:
                 elif parsed.get("ok") is True:
                     if name == "create_memory":
                         memory_id = parsed.get("memory_id")
+                        memory_created = True
                         changes.append({"op": name, "target": f"memory:{memory_id}"})
                         if isinstance(parsed.get("expression"), dict):
                             expression = parsed["expression"]
@@ -606,6 +641,10 @@ class AgentBrain:
                         expression = parsed.get("expression")
 
         summary = finish_summary or last_content or ("达到最大步数上限，提前收尾" if steps_exhausted else "")
+        # 0018：organize 收尾不许静默——工具失败次数必须出现在 summary 里。
+        if trigger in ("idle", "manual") and tool_failures:
+            note = f"本次 {tool_failures} 次工具调用失败"
+            summary = f"{summary}（{note}）" if summary else note
         # 0016 bug 修复：reply_text 只能来自 finish 的 reply_text，或收尾那条 content 消息。
         # 绝不拿 summary —— 那是「我做了什么」的元叙述，念给用户听会变成
         # “用户只是打招呼，判定不值得建新记忆，直接简短回复即可”这种怪话。
@@ -615,11 +654,13 @@ class AgentBrain:
             "action": action,
             "expression": expression,
             "memory_id": memory_id,
+            "memory_created": memory_created,  # 0020 (R1)：是否真的写了记忆（agent 自决的显式回传）
             "index_path": index_path,
             "summary": summary,
             "steps": steps,
             "steps_exhausted": steps_exhausted,
             "changes": changes,
+            "tool_failures": tool_failures,
         }
         return result, messages
 
@@ -647,7 +688,11 @@ class AgentBrain:
     # --- tool implementations -----------------------------------------------
 
     def _tool_list_index_tree(self, args: dict) -> dict:
-        return {"ok": True, "tree": self._store.tree()}
+        # 0018：不给合成根——store.tree() 的 path="" 虚拟节点曾被模型当成真实节点
+        # 去 update（日志每轮刷 "index path must be a non-empty string" / "'root'"）。
+        # 只返回真实节点列表，每个 path 都可直接用于 get/update。
+        tree = self._store.tree()
+        return {"ok": True, "roots": tree["children"], "memory_count": tree["memory_count"]}
 
     def _tool_search_memory(self, args: dict) -> dict:
         query = _clean_str(args.get("query"))

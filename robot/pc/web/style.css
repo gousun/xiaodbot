@@ -90,6 +90,15 @@ h3 { margin: 10px 0 4px; font-size: 13px; color: #aebdd0; }
 .bubble.user { align-self: flex-end; background: #2a4a6b; }
 .bubble.bot { align-self: flex-start; background: #232d3b; }
 .bubble .meta { display: block; margin-top: 4px; font-size: 11px; color: #93a4b8; }
+
+/* 0017：对话区空态——纯 CSS，首条消息入列后 :empty 失效自动消失 */
+#history:empty::before {
+  content: "还没聊过，跟小 S 打个招呼吧";
+  margin: auto;
+  color: #5a6d84;
+  font-size: 13px;
+  text-align: center;
+}
 .tag { display: inline-block; padding: 0 6px; margin-right: 4px; border-radius: 8px; font-size: 11px; }
 .tag.hit { background: #1d3a2a; color: #3ddc84; }
 .tag.miss { background: #3a2323; color: #e08a8a; }

@@ -4,7 +4,7 @@
  *   sampleAction()     ↔ robot/pc/action_model.sample（关节/履带，0010）
  *   sampleExpression() ↔ robot/pc/expression_model.sample（表情/眼睛，0012a）
  * 单 rAF 主循环同时驱动动作播放、表情播放（ttl_ms）、待机自然行为
- * （3~6s 随机眨眼、偶尔看别处）与说话时的嘴部开合。
+ * （3~6s 随机眨眼、偶尔看别处）与说话时的眼睛节奏（0017 去嘴，说话改用眼睛反馈）。
  */
 "use strict";
 
@@ -200,10 +200,7 @@ async function api(method, path, body) {
   return payload;
 }
 
-/* ================= 眼睛屏渲染（完全由 expression spec 驱动） ================= */
-
-const mouthCurve = document.getElementById("mouth-curve");
-const mouthOpenE = document.getElementById("mouth-open-e");
+/* ================= 眼睛屏渲染（完全由 expression spec 驱动，0017 起纯眼睛脸） ================= */
 
 const EYE_BALL_RX = 18;   // 0014：五官相对圆屏放大 ~40%
 const EYE_BALL_RY = 25;
@@ -259,12 +256,7 @@ function renderExpression(state) {
   const color = /^#[0-9a-fA-F]{6}$/.test(state.color) ? state.color : DEFAULT_COLOR;
   renderEye("left", state.eyes, color);
   renderEye("right", state.eyes, color);
-  mouthCurve.setAttribute("d", `M -26 0 Q 0 ${(state.mouth.curve * 20).toFixed(1)} 26 0`);
-  mouthCurve.setAttribute("stroke", color);
-  mouthOpenE.setAttribute("stroke", color);
-  mouthOpenE.setAttribute("ry", (state.mouth.open * 15).toFixed(2));
-  mouthOpenE.setAttribute("opacity", state.mouth.open > 0.06 ? "1" : "0");
-  mouthCurve.setAttribute("opacity", state.mouth.open > 0.3 ? "0.3" : "1");
+  // 0017 去嘴：state.mouth 仍随 spec 返回（与 Python 端对齐）但不再渲染
   document.getElementById("chest-light").setAttribute("fill", color);
   document.getElementById("screen-glow").setAttribute("stroke", color + "30");
 }
@@ -285,8 +277,8 @@ function buildTrackRibs(id, x1, x2) {
     line.setAttribute("x2", String(x2));
     line.setAttribute("y1", String(y));
     line.setAttribute("y2", String(y));
-    line.setAttribute("stroke", "#4a5867");
-    line.setAttribute("stroke-width", "5");
+    line.setAttribute("stroke", "#8296ad");
+    line.setAttribute("stroke-width", "4");
     group.appendChild(line);
   }
 }
@@ -360,7 +352,7 @@ const idleBehavior = {
   lookUntil: 0,
   dir: [0, 0],
 };
-let mouthOscillating = false;
+let speaking = false;   // 0017 去嘴：原 mouthOscillating，说话反馈改由眼睛承担
 
 function showActionHud(spec) {
   actionHud.hidden = false;
@@ -432,9 +424,12 @@ function loop(now) {
       exprSample.eyes.pupil_y = clamp(exprSample.eyes.pupil_y + idleBehavior.dir[1], -1, 1);
     }
   }
-  // 3) 说话时嘴部开合覆盖
-  if (mouthOscillating) {
-    exprSample.mouth.open = Math.max(exprSample.mouth.open, 0.25 + 0.25 * Math.sin(now / 70));
+  // 3) 说话反馈（去嘴后改用眼睛）：睁开度随说话节奏轻微缩放 + 瞳孔微动，
+  //    与待机的偶发眨眼/看别处明显不同
+  if (speaking) {
+    const talk = Math.sin(now / 70);
+    exprSample.eyes.openness = clamp(exprSample.eyes.openness * (0.88 + 0.14 * talk), 0.05, 1);
+    exprSample.eyes.pupil_x = clamp(exprSample.eyes.pupil_x + 0.08 * Math.sin(now / 140), -1, 1);
   }
   renderExpression(exprSample);
   requestAnimationFrame(loop);
@@ -451,9 +446,9 @@ function speak(text) {
     speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "zh-CN";
-    utterance.onstart = () => { mouthOscillating = true; };
-    utterance.onend = () => { mouthOscillating = false; };
-    utterance.onerror = () => { mouthOscillating = false; };
+    utterance.onstart = () => { speaking = true; };
+    utterance.onend = () => { speaking = false; };
+    utterance.onerror = () => { speaking = false; };
     speechSynthesis.speak(utterance);
   } catch (err) {
     showError("语音朗读失败：" + err.message);
@@ -662,7 +657,8 @@ const SETTINGS_SCHEMA = [
   ["asr", [["provider", "文本"], ["base_url", "地址"], ["api_key", "密钥"], ["model", "模型"], ["language", "文本"]]],
   ["tts", [["provider", "文本"], ["base_url", "地址"], ["api_key", "密钥"], ["model", "模型"], ["voice", "文本"]]],
   ["llm", [["base_url", "地址"], ["api_key", "密钥"], ["model", "模型"], ["temperature", "数字"], ["thinking", "文本"]]],
-  ["agent", [["base_url", "地址"], ["api_key", "密钥"], ["model", "模型"], ["thinking", "文本"]]],
+  ["agent", [["base_url", "地址"], ["api_key", "密钥"], ["model", "模型"], ["thinking", "文本"],
+             ["idle_interval_sec", "数字", "空闲整理的触发间隔（秒）；最短 60 秒，低于会被自动夹到 60"]]],
   ["laya", [["base_url", "地址"], ["enabled", "开关"]]],
 ];
 const settingsDrawer = document.getElementById("settings-drawer");
@@ -680,7 +676,7 @@ async function openSettings() {
       const legend = document.createElement("legend");
       legend.textContent = group.toUpperCase();
       box.appendChild(legend);
-      fields.forEach(([field, kind]) => {
+      fields.forEach(([field, kind, hint]) => {
         const row = document.createElement("div");
         row.className = "settings-row";
         const label = document.createElement("label");
@@ -694,12 +690,19 @@ async function openSettings() {
           input.type = "checkbox";
           input.checked = value === true;
         } else {
-          input.type = kind === "密钥" ? "password" : "text";
+          input.type = kind === "密钥" ? "password" : kind === "数字" ? "number" : "text";
           input.value = value === undefined || value === null ? "" : String(value);
           if (kind === "密钥") input.placeholder = "保持打码值＝不修改";
         }
         row.append(label, input);
         box.appendChild(row);
+        // 0021 (R6)：字段灰字提示（复用 drawer-hint 样式，不改 style.css）
+        if (hint) {
+          const hintLine = document.createElement("div");
+          hintLine.className = "drawer-hint";
+          hintLine.textContent = hint;
+          box.appendChild(hintLine);
+        }
       });
       settingsForm.appendChild(box);
     });
@@ -720,10 +723,15 @@ async function saveSettings() {
     const value = input.value.trim();
     if (value !== "") body[group][field] = input.dataset.kind === "数字" ? Number(value) : value;
   });
+  // 0021 (R6)：低于 60 秒前端先提示（后端也会夹取）
+  const idleSec = body.agent ? body.agent.idle_interval_sec : undefined;
+  const preWarn = typeof idleSec === "number" && idleSec < 60
+    ? '<div class="warn">空闲整理间隔低于 60 秒，后端会自动按 60 秒保存。</div>'
+    : "";
   try {
     const data = await api("POST", "/api/config", body);
     const box = document.getElementById("settings-result");
-    box.innerHTML =
+    box.innerHTML = preWarn +
       `<div>已更新：${data.updated.length ? data.updated.join("、") : "（无变化）"}</div>` +
       (data.restart_required ? '<div class="warn">⚠ 含密钥改动，需要重启进程生效。</div>' : "");
   } catch (err) { /* showError 已提示 */ }

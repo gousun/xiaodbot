@@ -22,7 +22,7 @@
   <section id="stage">
     <!-- 整机（0014 重构）：头（240×240 圆屏）≈ 整体高度 1/3，方形大机身压在
          两条对称履带上，双臂两段式从肩部向外下方伸出、末端夹爪。
-         圆屏就是机器人的眼睛+嘴，渲染完全由 expression spec 驱动。 -->
+         圆屏是机器人的纯眼睛脸（0017 去嘴），渲染完全由 expression spec 驱动。 -->
     <svg id="robot-svg" viewBox="-10 0 340 640" role="img" aria-label="小 S 机器人整机">
       <defs>
         <clipPath id="face-clip"><circle cx="160" cy="120" r="118"/></clipPath>
@@ -37,18 +37,18 @@
         <!-- 履带（几何对称，置于机身底部承重）：齿纹带 + 内部圆轮 -->
         <g id="tracks">
           <g id="track-left">
-            <rect x="38" y="452" width="88" height="168" rx="32" fill="#2a333f" stroke="#4a5867" stroke-width="3"/>
+            <rect x="38" y="452" width="88" height="168" rx="32" fill="#3a4656" stroke="#9db1cc" stroke-width="3"/>
             <g id="track-left-ribs"></g>
-            <circle cx="64" cy="516" r="17" fill="#1a212b" stroke="#566680" stroke-width="3"/>
-            <circle cx="100" cy="516" r="17" fill="#1a212b" stroke="#566680" stroke-width="3"/>
-            <circle cx="82" cy="584" r="13" fill="#1a212b" stroke="#566680" stroke-width="3"/>
+            <circle cx="64" cy="516" r="17" fill="#141a23" stroke="#a8b8cc" stroke-width="3"/>
+            <circle cx="100" cy="516" r="17" fill="#141a23" stroke="#a8b8cc" stroke-width="3"/>
+            <circle cx="82" cy="584" r="13" fill="#141a23" stroke="#a8b8cc" stroke-width="3"/>
           </g>
           <g id="track-right">
-            <rect x="194" y="452" width="88" height="168" rx="32" fill="#2a333f" stroke="#4a5867" stroke-width="3"/>
+            <rect x="194" y="452" width="88" height="168" rx="32" fill="#3a4656" stroke="#9db1cc" stroke-width="3"/>
             <g id="track-right-ribs"></g>
-            <circle cx="220" cy="516" r="17" fill="#1a212b" stroke="#566680" stroke-width="3"/>
-            <circle cx="256" cy="516" r="17" fill="#1a212b" stroke="#566680" stroke-width="3"/>
-            <circle cx="238" cy="584" r="13" fill="#1a212b" stroke="#566680" stroke-width="3"/>
+            <circle cx="220" cy="516" r="17" fill="#141a23" stroke="#a8b8cc" stroke-width="3"/>
+            <circle cx="256" cy="516" r="17" fill="#141a23" stroke="#a8b8cc" stroke-width="3"/>
+            <circle cx="238" cy="584" r="13" fill="#141a23" stroke="#a8b8cc" stroke-width="3"/>
           </g>
         </g>
 
@@ -90,26 +90,22 @@
           </g>
         </g>
 
-        <!-- 头：240×240 圆屏（眼睛+嘴），随 head_lift 绕颈关节转动 -->
+        <!-- 头：240×240 圆屏（纯眼睛脸，0017 去嘴），随 head_lift 绕颈关节转动 -->
         <g id="head">
           <circle cx="160" cy="120" r="118" fill="#0a0e14" stroke="#9db1cc" stroke-width="4"/>
           <g id="face" clip-path="url(#face-clip)">
             <circle cx="160" cy="120" r="114" fill="#0a0e14"/>
-            <g id="eye-left" transform="translate(118,104)">
+            <g id="eye-left" transform="translate(118,118)">
               <g class="eye-inner" id="eye-left-inner">
                 <ellipse class="eye-ball" rx="18" ry="25" fill="#7CE0FF"/>
                 <ellipse class="eye-pupil" rx="7.5" ry="10" fill="#0a0e14"/>
               </g>
             </g>
-            <g id="eye-right" transform="translate(202,104)">
+            <g id="eye-right" transform="translate(202,118)">
               <g class="eye-inner" id="eye-right-inner">
                 <ellipse class="eye-ball" rx="18" ry="25" fill="#7CE0FF"/>
                 <ellipse class="eye-pupil" rx="7.5" ry="10" fill="#0a0e14"/>
               </g>
-            </g>
-            <g id="mouth-g" transform="translate(160,172)">
-              <path id="mouth-curve" d="M -26 0 Q 0 12 26 0" fill="none" stroke="#7CE0FF" stroke-width="8" stroke-linecap="round"/>
-              <ellipse id="mouth-open-e" cx="0" cy="2" rx="15" ry="0" fill="#0a0e14" stroke="#7CE0FF" stroke-width="5"/>
             </g>
             <circle cx="160" cy="120" r="114" fill="url(#screen-vignette)"/>
           </g>

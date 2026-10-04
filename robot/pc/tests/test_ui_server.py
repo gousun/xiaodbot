@@ -566,5 +566,78 @@ class TestConversation(RouterTestCase):
         self.assertNotIn("api_key", body)
 
 
+# ---- 0021 (R6)：idle 间隔设置（夹取 + 非法值 400 + state 暴露夹取值） ----
+
+class TestIdleIntervalConfig(ConfigTestCase):
+    """POST /api/config 的 agent.idle_interval_sec：数字夹取落盘，非法 400。"""
+
+    def write_agent_config(self) -> None:
+        self.write_config({"agent": {"idle_interval_sec": 600, "model": "m-1"}})
+
+    def test_post_below_minimum_clamped_in_file(self):
+        self.write_agent_config()
+        status, payload = self.handle(
+            "POST", "/api/config", body=body_bytes({"agent": {"idle_interval_sec": 10}})
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.read_config()["agent"]["idle_interval_sec"], 60)  # 落盘的是 60
+
+    def test_post_float_rounded_down(self):
+        self.write_agent_config()
+        status, _ = self.handle(
+            "POST", "/api/config", body=body_bytes({"agent": {"idle_interval_sec": 300.7}})
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.read_config()["agent"]["idle_interval_sec"], 300)
+
+    def test_post_numeric_string_accepted(self):
+        self.write_agent_config()
+        status, _ = self.handle(
+            "POST", "/api/config", body=body_bytes({"agent": {"idle_interval_sec": "300"}})
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.read_config()["agent"]["idle_interval_sec"], 300)
+
+    def test_post_non_numeric_value_400_and_file_untouched(self):
+        self.write_agent_config()
+        status, payload = self.handle(
+            "POST", "/api/config", body=body_bytes({"agent": {"idle_interval_sec": "每分钟"}})
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("error", payload)
+        self.assertEqual(self.read_config()["agent"]["idle_interval_sec"], 600)  # 文件未被改动
+
+    def test_post_none_value_400(self):
+        self.write_agent_config()
+        status, _ = self.handle(
+            "POST", "/api/config", body=body_bytes({"agent": {"idle_interval_sec": None}})
+        )
+        self.assertEqual(status, 400)
+
+    def test_post_bool_value_400(self):
+        self.write_agent_config()
+        status, _ = self.handle(
+            "POST", "/api/config", body=body_bytes({"agent": {"idle_interval_sec": True}})
+        )
+        self.assertEqual(status, 400)
+
+
+class TestIdleIntervalState(RouterTestCase):
+    """GET /api/state 的 agent.idle_interval_sec 一律返回夹取后的值。"""
+
+    def test_state_clamps_raw_value(self):
+        self.ctx["idle_interval_sec"] = 10  # 模拟拿到未夹取的裸配置
+        status, payload = self.handle("GET", "/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["agent"]["idle_interval_sec"], 60)
+
+    def test_state_missing_value_falls_back_to_default(self):
+        ctx = dict(self.ctx)
+        ctx.pop("idle_interval_sec")
+        status, payload = self.router.handle("GET", "/api/state", {}, None, ctx)
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["agent"]["idle_interval_sec"], 600)
+
+
 if __name__ == "__main__":
     unittest.main()

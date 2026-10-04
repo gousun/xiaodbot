@@ -304,5 +304,40 @@ class TestJsonRoundTrip(unittest.TestCase):
                 am.load_action(bad)
 
 
+# ---- 0020 (R2)：动作能力边界（关节规则） ----
+
+class TestJointRules(unittest.TestCase):
+    def test_head_yaw_rejected_with_joint_name_in_error(self):
+        spec = valid_spec()
+        spec["keyframes"][0]["joints"]["head_yaw"] = 90
+        errors = am.validate_action(spec)
+        self.assertTrue(any("head_yaw" in e for e in errors), f"errors={errors}")
+
+    def test_invented_joint_waist_rejected(self):
+        spec = valid_spec()
+        spec["keyframes"][0]["joints"]["waist"] = 90
+        errors = am.validate_action(spec)
+        self.assertTrue(any("waist" in e for e in errors), f"errors={errors}")
+
+    def test_all_five_joints_at_boundaries_accepted(self):
+        for angle in (0, 90, 180):
+            spec = valid_spec()
+            spec["keyframes"][0]["joints"] = {
+                "left_arm_abduct": angle,
+                "left_arm_lift": angle,
+                "right_arm_abduct": angle,
+                "right_arm_lift": angle,
+                "head_lift": angle,
+            }
+            self.assertEqual(am.validate_action(spec), [], f"angle={angle} should pass")
+
+    def test_joint_rules_text_lists_joints_tracks_and_bans(self):
+        for token in (
+            "left_arm_abduct", "left_arm_lift", "right_arm_abduct",
+            "right_arm_lift", "head_lift", "linear", "turn", "head_yaw",
+        ):
+            self.assertIn(token, am.JOINT_RULES_TEXT)
+
+
 if __name__ == "__main__":
     unittest.main()

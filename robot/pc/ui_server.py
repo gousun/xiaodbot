@@ -29,7 +29,7 @@ from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlparse
 
 import action_model
-from agent_brain import AgentBrain
+from agent_brain import AgentBrain, normalize_idle_interval
 from laya_client import LayaClient
 from memory_store import MemoryStore
 from pipeline import ProcessingPipeline
@@ -167,7 +167,8 @@ class ApiRouter:
             "stats": stats,
             "laya": self._laya_health(ctx),
             "agent": {
-                "idle_interval_sec": int(ctx.get("idle_interval_sec", 600)),
+                # 0021 (R6)：无论 ctx 里是不是未夹取的裸配置，对外一律给夹取后的值
+                "idle_interval_sec": normalize_idle_interval(ctx.get("idle_interval_sec")),
                 "last_idle_ts": stats.get("last_idle_ts"),
             },
             "counts": {
@@ -254,6 +255,15 @@ class ApiRouter:
             for field, value in fields.items():
                 if field == "api_key" and _looks_masked(value):
                     continue  # 打码值 = 不修改
+                if group == "agent" and field == "idle_interval_sec":
+                    # 0021 (R6)：非法值 400（显式报错好过静默回落）；数字先取整再夹到 >=60 落盘
+                    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+                        raise _ClientError("agent.idle_interval_sec must be a number of seconds")
+                    try:
+                        float(value)
+                    except (TypeError, ValueError):
+                        raise _ClientError(f"agent.idle_interval_sec must be a number, got {value!r}")
+                    value = normalize_idle_interval(value)
                 if target.get(field) != value:
                     updated.append(f"{group}.{field}")
                     if field == "api_key":
@@ -479,7 +489,7 @@ def build_ctx(config_path: str = "config.json") -> dict:
         "agent": agent,
         "laya_health": laya_health,
         "builtins": action_model.builtin_actions(),
-        "idle_interval_sec": int((cfg.get("agent") or {}).get("idle_interval_sec") or 600),
+        "idle_interval_sec": normalize_idle_interval((cfg.get("agent") or {}).get("idle_interval_sec")),
         "config_path": config_path,
     }
 

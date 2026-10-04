@@ -11,8 +11,9 @@ import tempfile
 import unittest
 
 from action_model import validate_action
+from agent_brain import normalize_idle_interval
 from laya_client import LayaError, RouteResult
-from pipeline import ProcessingPipeline
+from pipeline import ProcessingPipeline, is_trivial_input
 from protocol import ALL_TYPES, TYPE_REPLY_PACKAGE
 from memory_store import MemoryStore
 
@@ -57,7 +58,7 @@ def hit_route(memory: dict | None = None, need_agent: bool = False, trace: list 
     )
 
 
-def miss_route(need_agent: bool = False, trace: list | None = None) -> RouteResult:
+def miss_route(need_agent: bool = False, trace: list | None = None, trivial: bool = False) -> RouteResult:
     return RouteResult(
         hit=False,
         path=None,
@@ -66,6 +67,7 @@ def miss_route(need_agent: bool = False, trace: list | None = None) -> RouteResu
         need_agent=need_agent,
         trace=trace or [],
         reason="索引为空",
+        trivial=trivial,
     )
 
 
@@ -260,9 +262,9 @@ class TestProcessPaths(PipelineTestCase):
 
     def test_no_laya_client_still_degrades_to_agent(self):
         # laya=None 时 pipeline 会按配置自建客户端；索引为空 → 走 MISS 分支交给 agent，绝不抛。
-        # （"laya_unavailable" 这条路径由 FakeLaya(error=LayaError) 的两个用例专门覆盖，见本文件 219/232 行附近。）
+        # （0022 起「你好」这类确定性寒暄在空索引也改走 LLM，故这里用非寒暄文本验证 agent 降级。）
         agent = FakeAgent()
-        result = self.pipeline(laya=None, agent=agent).process("你好")
+        result = self.pipeline(laya=None, agent=agent).process("讲个笑话")
         self.assertTrue(result.used_agent)
         self.assertEqual(len(agent.miss_calls), 1)
         self.assertFalse(result.hit)
@@ -514,6 +516,224 @@ class TestExpressionWiring(PipelineTestCase):
             "你好", history=explicit
         )
         self.assertIs(reply.calls[0]["history"], explicit)
+
+
+# ---- 0019 (R3)：MISS + trivial → 直接 LLM 直答，不唤起 agent ----
+
+class TestTrivialLlmDivert(PipelineTestCase):
+    def trivial_miss(self) -> RouteResult:
+        return miss_route(trivial=True)
+
+    def test_miss_trivial_routes_to_reply_not_agent(self):
+        reply = FakeReply(text="你好呀，我是小 S")
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=self.trivial_miss()), reply=reply, agent=agent
+        ).process("你好")
+        self.assertEqual(agent.miss_calls, [])
+        self.assertEqual(len(reply.calls), 1)
+        self.assertIsNone(reply.calls[0]["memory"])  # 无记忆上下文直答
+        self.assertEqual(result.route_reason, "miss_trivial_llm:greeting")  # 0022：route_reason 带规则名
+        self.assertFalse(result.used_agent)
+        self.assertFalse(result.hit)
+        self.assertEqual(result.reply_text, "你好呀，我是小 S")
+
+    def test_miss_non_trivial_still_uses_agent(self):
+        reply = FakeReply()
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=miss_route(trivial=False)), reply=reply, agent=agent
+        ).process("讲个笑话")
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertEqual(reply.calls, [])
+        self.assertTrue(result.used_agent)
+        self.assertEqual(result.route_reason, "索引为空")
+
+    def test_force_agent_overrides_trivial(self):
+        reply = FakeReply()
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=self.trivial_miss()), reply=reply, agent=agent
+        ).process("你好", force_agent=True)
+        self.assertEqual(len(agent.miss_calls), 1)  # 显式强制优先于 trivial
+        self.assertEqual(reply.calls, [])
+        self.assertTrue(result.used_agent)
+        self.assertTrue(result.need_agent)
+
+    def test_trivial_divert_passes_history_to_reply(self):
+        history = [{"role": "user", "content": "在吗"}]
+        reply = FakeReply()
+        self.pipeline(
+            laya=FakeLaya(route_result=self.trivial_miss()), reply=reply
+        ).process("你好", history=history)
+        self.assertEqual(reply.calls[0]["history"], history)
+
+    def test_trivial_divert_uses_store_history_when_none_given(self):
+        self.store.append_turn("user", "上一句")
+        self.store.append_turn("assistant", "上一答")
+        reply = FakeReply()
+        self.pipeline(laya=FakeLaya(route_result=self.trivial_miss()), reply=reply).process("你好")
+        self.assertEqual(
+            reply.calls[0]["history"],
+            [{"role": "user", "content": "上一句"}, {"role": "assistant", "content": "上一答"}],
+        )
+
+    def test_hit_log_and_conversation_outcome_miss_trivial_llm(self):
+        self.pipeline(
+            laya=FakeLaya(route_result=self.trivial_miss()), reply=FakeReply()
+        ).process("你好")
+        self.assertEqual(self.store.recent_hits()[0]["outcome"], "miss_trivial_llm")
+        self.assertEqual(self.store.recent_turns()[-1]["outcome"], "miss_trivial_llm")
+
+    def test_trivial_divert_package_has_no_action_or_memory(self):
+        result = self.pipeline(
+            laya=FakeLaya(route_result=self.trivial_miss()), reply=FakeReply()
+        ).process("你好")
+        self.assertIsNone(result.package["action"])
+        self.assertIsNone(result.package["memory_id"])
+
+
+# ---- 0022 (R3 修正)：确定性寒暄判定（不依赖 Laya） ----
+
+class TestIsTrivialInput(unittest.TestCase):
+    def test_action_cues_veto(self):
+        for text in ("跟我挥挥手", "往前开一点", "左转", "抬头看天"):
+            self.assertEqual(is_trivial_input(text), (False, "action_cue"), text)
+
+    def test_pure_greetings(self):
+        for text in ("你好", "在吗", "早上好", "您好呀"):
+            self.assertEqual(is_trivial_input(text), (True, "greeting"), text)
+
+    def test_greeting_word_but_too_long(self):
+        self.assertEqual(
+            is_trivial_input("你好呀，今天天气非常好非常适合出去玩"),
+            (False, "default_agent"),
+        )
+
+    def test_simple_questions(self):
+        for text in ("今天天气怎么样？", "你叫什么名字？"):
+            self.assertEqual(is_trivial_input(text), (True, "simple_question"), text)
+
+    def test_question_with_memory_cue_not_trivial(self):
+        self.assertEqual(is_trivial_input("你还记得我叫什么吗？"), (False, "default_agent"))
+
+    def test_plain_statement_defaults_to_agent(self):
+        self.assertEqual(is_trivial_input("今天天气不错"), (False, "default_agent"))
+
+    def test_empty_or_blank_defaults_to_agent(self):
+        self.assertEqual(is_trivial_input(""), (False, "default_agent"))
+        self.assertEqual(is_trivial_input("   "), (False, "default_agent"))
+
+    def test_english_lowered_matching(self):
+        self.assertEqual(is_trivial_input("Hi"), (True, "greeting"))
+        self.assertEqual(is_trivial_input("HELLO"), (True, "greeting"))
+
+
+class TestTrivialDeterministicDivert(PipelineTestCase):
+    def test_empty_index_greeting_goes_to_llm_not_agent(self):
+        # 0019 短路问题的修复验证：空索引（不调 Laya 的 MISS）也照样按规则分流
+        reply = FakeReply(text="你好呀，我在呢")
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=miss_route()), reply=reply, agent=agent
+        ).process("你好呀")
+        self.assertEqual(agent.miss_calls, [])
+        self.assertEqual(len(reply.calls), 1)
+        self.assertFalse(result.used_agent)
+        self.assertEqual(result.route_reason, "miss_trivial_llm:greeting")
+
+    def test_empty_index_action_request_goes_to_agent(self):
+        reply = FakeReply()
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=miss_route()), reply=reply, agent=agent
+        ).process("往前开")
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertEqual(reply.calls, [])
+        self.assertEqual(result.route_reason, "索引为空")
+
+    def test_route_reason_carries_rule_name(self):
+        result = self.pipeline(
+            laya=FakeLaya(route_result=miss_route()), reply=FakeReply()
+        ).process("在吗")
+        self.assertEqual(result.route_reason, "miss_trivial_llm:greeting")
+        result = self.pipeline(
+            laya=FakeLaya(route_result=miss_route()), reply=FakeReply()
+        ).process("今天天气怎么样？")
+        self.assertEqual(result.route_reason, "miss_trivial_llm:simple_question")
+
+    def test_force_agent_still_wins(self):
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=miss_route()), reply=FakeReply(), agent=agent
+        ).process("你好", force_agent=True)
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertTrue(result.used_agent)
+
+    def test_use_laya_trivial_requires_laya_confirmation(self):
+        # 二次确认开启：确定性判寒暄但 Laya 说非寒暄 → 走 agent
+        agent = FakeAgent()
+        self.pipeline(
+            laya=FakeLaya(route_result=miss_route(trivial=False)), reply=FakeReply(), agent=agent,
+            config={"laya": {"use_laya_trivial": True}},
+        ).process("你好")
+        self.assertEqual(len(agent.miss_calls), 1)
+        # 两者都为真 → 寒暄，走 LLM
+        agent2 = FakeAgent()
+        result2 = self.pipeline(
+            laya=FakeLaya(route_result=miss_route(trivial=True)), reply=FakeReply(), agent=agent2,
+            config={"laya": {"use_laya_trivial": True}},
+        ).process("你好")
+        self.assertEqual(agent2.miss_calls, [])
+        self.assertEqual(result2.route_reason, "miss_trivial_llm:greeting")
+
+    def test_use_laya_trivial_default_off_deterministic_alone(self):
+        # 默认关闭：route.trivial=False 也不影响确定性判定
+        agent = FakeAgent()
+        result = self.pipeline(
+            laya=FakeLaya(route_result=miss_route(trivial=False)), reply=FakeReply(), agent=agent
+        ).process("你好呀")
+        self.assertEqual(agent.miss_calls, [])
+        self.assertEqual(result.route_reason, "miss_trivial_llm:greeting")
+
+    def test_hit_log_outcome_still_miss_trivial_llm(self):
+        self.pipeline(laya=FakeLaya(route_result=miss_route()), reply=FakeReply()).process("你好")
+        self.assertEqual(self.store.recent_hits()[0]["outcome"], "miss_trivial_llm")
+
+
+# ---- 0021 (R6)：idle 间隔最短下限夹取 ----
+
+class TestNormalizeIdleInterval(unittest.TestCase):
+    def test_cases(self):
+        self.assertEqual(normalize_idle_interval(None), 600)      # 缺失 → 默认
+        self.assertEqual(normalize_idle_interval(0), 60)          # 0 → 夹到下限
+        self.assertEqual(normalize_idle_interval(-5), 60)         # 负数 → 夹到下限
+        self.assertEqual(normalize_idle_interval(59), 60)         # 59 → 夹到下限
+        self.assertEqual(normalize_idle_interval(60), 60)         # 恰为下限
+        self.assertEqual(normalize_idle_interval(900), 900)       # 合法值原样
+        self.assertEqual(normalize_idle_interval("300"), 300)     # 数字字符串
+        self.assertEqual(normalize_idle_interval(300.7), 300)     # 浮点取整
+        self.assertEqual(normalize_idle_interval("垃圾"), 600)    # 非数字字符串 → 默认
+        self.assertEqual(normalize_idle_interval(True), 600)      # bool 视为非法
+
+
+class TestIdleIntervalClamp(PipelineTestCase):
+    def test_interval_below_minimum_clamped_in_maybe_run_idle(self):
+        agent = FakeAgent()
+        pipeline = self.pipeline(agent=agent, config={"agent": {"idle_interval_sec": 10}})
+        self.assertIsNotNone(pipeline.maybe_run_idle(now=1000.0))   # 从未跑过 → 跑
+        # 关键判别点：10s 后不该跑（未夹取时 10s 就会触发）
+        self.assertIsNone(pipeline.maybe_run_idle(now=1010.0))
+        self.assertIsNotNone(pipeline.maybe_run_idle(now=1060.0))   # 60s >= 夹取后的 60s → 跑
+        self.assertEqual(len(agent.organize_calls), 2)
+
+    def test_interval_of_59_clamps_to_60(self):
+        agent = FakeAgent()
+        pipeline = self.pipeline(agent=agent, config={"agent": {"idle_interval_sec": 59}})
+        pipeline.maybe_run_idle(now=1000.0)
+        self.assertIsNone(pipeline.maybe_run_idle(now=1059.0))      # 59s < 60s → 不跑
+        self.assertIsNotNone(pipeline.maybe_run_idle(now=1060.0))   # 60s → 跑
+        self.assertEqual(len(agent.organize_calls), 2)
 
 
 if __name__ == "__main__":
