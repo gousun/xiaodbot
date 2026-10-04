@@ -585,5 +585,62 @@ class TestLoadConfig(unittest.TestCase):
         self.assertEqual(config, DEFAULT_CONFIG)
 
 
+# ---- 0028：空 description 的路由兜底 ----
+
+def build_tree_with_empty_root(store: MemoryStore) -> None:
+    """用户现场形态：空描述根节点 movement + 3 个有描述的兄弟根 + 记忆。"""
+    store.create_index("movement", "movement", "")
+    store.create_index("movement/forward", "forward", "用户让机器人向前走的移动指令")
+    store.create_memory("movement/forward", "向前走", reply_text="好，我往前走")
+    store.create_index("action", "action", "动作指令类")
+    store.create_index("chat", "chat", "闲聊类")
+    store.create_index("command", "command", "指令类")
+
+
+class TestEmptyDescriptionFallback(StoreTestCase):
+    def test_empty_root_gets_nonempty_fallback_with_label(self):
+        build_tree_with_empty_root(self.store)
+        result = self.route([laya_answer("movement"), laya_answer("forward")])
+        self.assertTrue(result.hit)
+        desc = self.fake.calls[0]["questions"]["bucket"]["criteria"]["movement"]
+        self.assertTrue(desc.strip())          # 绝不给 Laya 空字符串
+        self.assertIn("movement", desc)        # 兜底里含 label
+
+    def test_fallback_includes_children_and_memory_titles(self):
+        build_tree_with_empty_root(self.store)
+        self.route([laya_answer("movement"), laya_answer("forward")])
+        desc = self.fake.calls[0]["questions"]["bucket"]["criteria"]["movement"]
+        self.assertIn("涉及：forward", desc)
+        self.assertIn("相关记忆：向前走", desc)
+
+    def test_fallback_does_not_write_store(self):
+        build_tree_with_empty_root(self.store)
+        self.route([laya_answer("movement"), laya_answer("forward")])
+        self.assertEqual(self.store.get_index("movement")["description"], "")  # 读时兜底，不写库
+
+    def test_all_empty_node_still_gets_nonempty_description(self):
+        self.store.create_index("top", "top", "顶层")
+        self.store.create_index("top/misc", "misc", "")   # 无子节点也无记忆
+        self.store.create_index("top/other", "other", "其它类")
+        self.store.create_memory("top/other", "别的东西", reply_text="好")
+        self.route([laya_answer("top"), laya_answer("other")])
+        criteria = self.fake.calls[1]["questions"]["bucket"]["criteria"]
+        self.assertEqual(criteria["misc"], "与 misc 相关的内容")
+
+    def test_trace_records_desc_fallbacks(self):
+        build_tree_with_empty_root(self.store)
+        result = self.route([laya_answer("movement"), laya_answer("forward")])
+        self.assertEqual(result.trace[0]["desc_fallbacks"], ["movement"])
+        self.assertEqual(result.trace[1]["desc_fallbacks"], [])
+
+    def test_regression_busy_tree_still_hits_empty_root(self):
+        # 关键回归：空描述根节点在 4 分支树里不许再把路由逼到 __none__/MISS
+        build_tree_with_empty_root(self.store)
+        result = self.route([laya_answer("movement"), laya_answer("forward")])
+        self.assertTrue(result.hit)
+        self.assertEqual(result.path, "movement/forward")
+        self.assertEqual(result.memory["title"], "向前走")
+
+
 if __name__ == "__main__":
     unittest.main()

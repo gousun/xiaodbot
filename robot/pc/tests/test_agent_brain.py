@@ -814,5 +814,49 @@ class TestMemoryDedupeTools(AgentTestCase):
         self.assertEqual(self.store.get_memory(self.keep_id)["keywords"], "打招呼,问好")
 
 
+# ---- 0028：索引节点 description 写入约束 ----
+
+class TestIndexDescriptionRequired(AgentTestCase):
+    def test_create_index_node_empty_description_errors_not_raises(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "create_index_node", path="motion", label="motion")]),
+                assistant("我补一句描述再建"),
+            ]
+        )
+        result = brain.run("建个分类")  # 不抛、循环继续
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn('"error"', content)
+        self.assertIn("description is required", content)
+        self.assertIsNone(self.store.get_index("motion"))  # 没有创建
+        self.assertEqual(result["reply_text"], "我补一句描述再建")
+
+    def test_create_index_node_with_description_succeeds(self):
+        brain, _ = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "create_index_node", path="motion", label="motion",
+                                           description="移动指令")]),
+                assistant("建好了", [tool_call("c2", "finish", reply_text="建好了", summary="建了索引")]),
+            ]
+        )
+        brain.run("建个分类")
+        self.assertEqual(self.store.get_index("motion")["description"], "移动指令")
+
+    def test_update_index_node_cannot_blank_description(self):
+        self.store.create_index("greeting", "greeting", "打招呼类")
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "update_index_node", path="greeting", description="   ")]),
+                assistant("描述不能清空，我换个值"),
+            ]
+        )
+        result = brain.run("清空描述")
+        content = tool_messages(fake.calls[-1])[0]["content"]
+        self.assertIn('"error"', content)
+        self.assertIn("description cannot be empty", content)
+        self.assertEqual(self.store.get_index("greeting")["description"], "打招呼类")  # 未被清空
+        self.assertEqual(result["reply_text"], "描述不能清空，我换个值")
+
+
 if __name__ == "__main__":
     unittest.main()

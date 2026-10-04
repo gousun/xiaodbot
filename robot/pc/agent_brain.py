@@ -56,9 +56,9 @@ AGENT_SYSTEM_PROMPT = (
     + action_model.JOINT_RULES_TEXT  # 0020 (R2)：关节/履带能力边界写死，单一来源
 )
 TRIGGER_INSTRUCTIONS: dict[str, str] = {
-    "miss": "用户刚才的话没有命中任何记忆。请判断是否值得建新记忆：值得就先用 find_similar_memories 查重——已有相似度 ≥ 0.75 的记忆就 update_memory 更新它（补 keywords/notes/更好的 reply_text），不要新建；没有相似记忆才建索引+记忆+动作。不值得就直接简短回复。收尾**必须**调用 finish：reply_text 写「你要直接对用户说的那句话」（口语、50 字以内、不要提记忆/索引/工具这些内部词），summary 写你做了什么改动。",
-    "idle": "现在是空闲整理时间。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
-    "manual": "用户手动触发了整理。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
+    "miss": "用户刚才的话没有命中任何记忆。请判断是否值得建新记忆：值得就先用 find_similar_memories 查重——已有相似度 ≥ 0.75 的记忆就 update_memory 更新它（补 keywords/notes/更好的 reply_text），不要新建；没有相似记忆才建索引+记忆+动作；建索引节点时必须同时给出 description（空描述会让路由失败）。收尾**必须**调用 finish：reply_text 写「你要直接对用户说的那句话」（口语、50 字以内、不要提记忆/索引/工具这些内部词），summary 写你做了什么改动。",
+    "idle": "现在是空闲整理时间。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述（description 不能留空，新建索引节点也必须同时给 description，否则路由会失败）、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
+    "manual": "用户手动触发了整理。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述（description 不能留空，新建索引节点也必须同时给 description，否则路由会失败）、给缺 keywords 的记忆补关键词、删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
     "regenerate": "上一次生成的动作被用户拒绝了。请用 build_action 生成一个与上次明显不同的动作，用 build_expression 换一个相配的表情，并给出新的简短回复。",
 }
 
@@ -770,6 +770,10 @@ class AgentBrain:
         description = str(args.get("description") or "")
         if not path or not label:
             return {"error": "path and label are required"}
+        if not description.strip():
+            # 0028：空描述会让该节点在路由竞争中必败——回错误字符串让模型补一句描述
+            return {"error": "description is required: 每个索引节点都必须给出非空 description，"
+                             "否则路由会失败；请补一句中文描述后重试"}
         node_path = memory_store.normalize_path(path)
         derived_parent = node_path.rsplit("/", 1)[0] if "/" in node_path else None
         parent_arg = _clean_str(args.get("parent_path"))
@@ -792,6 +796,9 @@ class AgentBrain:
         patch = {key: str(args[key]) for key in ("label", "description") if args.get(key) is not None}
         if not patch:
             return {"error": "nothing to update (label/description)"}
+        if "description" in patch and not patch["description"].strip():
+            # 0028：不允许把 description 更新成空字符串（路由会失败）
+            return {"error": "description cannot be empty: 把 description 更新为空会让路由失败，请给出新的描述"}
         node = self._store.update_index(path, **patch)
         return {"ok": True, "node": node}
 

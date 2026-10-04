@@ -168,12 +168,24 @@ class LayaClient:
             level += 1
             if level > int(cfg["max_depth"]):
                 return RouteResult(False, None, None, confidence, need_agent, trace, "超过最大深度")
+            # 0028：空 description 的节点用兜底描述（label+子节点+记忆），绝不把空串传给
+            # Laya——空描述的选项在路由竞争中必败，用户会看到「写入记忆后仍然 MISS」。
+            criteria: dict[str, str] = {}
+            desc_fallbacks: list[str] = []
+            for child in children:
+                description = child.get("description")
+                description = description.strip() if isinstance(description, str) else ""
+                if description:
+                    criteria[child["label"]] = description
+                else:
+                    criteria[child["label"]] = _fallback_node_description(store, child)
+                    desc_fallbacks.append(child["label"])
             questions = {
                 "bucket": {
                     "type": "choice",
                     "instructions": ROUTE_INSTRUCTIONS,
                     "criteria": {
-                        **{child["label"]: child["description"] for child in children},
+                        **criteria,
                         # 逃生项：让模型有权说「都不属于」，避免树小就乱命中
                         NONE_LABEL: NONE_DESCRIPTION,
                     },
@@ -241,6 +253,7 @@ class LayaClient:
                     "confidence": confidence,
                     "probabilities": probabilities,
                     "need_agent_prob": need_prob,
+                    "desc_fallbacks": desc_fallbacks,
                     "p1": p1,
                     "p2": p2,
                     "n_options": n_options,
@@ -327,6 +340,40 @@ def _effective_n_options(children_count: int, shortlist_meta: Any) -> int:
             if isinstance(kept, list) and kept:
                 return min(children_count, len(kept))
     return children_count
+
+
+def _fallback_node_description(store: Any, node: Mapping[str, Any]) -> str:
+    """0028：为空 description 的索引节点生成兜底描述（只读，不写库）。
+
+    组成：label + 子节点 label（最多 5 个）+ 直接挂着的记忆 title（最多 5 个）；
+    什么都没有 → 「与 <label> 相关的内容」。形如
+    ``movement（涉及：forward）；相关记忆：向前走``。
+    绝不允许把空字符串传给 Laya——空描述的选项在路由竞争中必败。"""
+    label = str(node.get("label") or "").strip() or str(node.get("path") or "").strip()
+    child_labels: list[str] = []
+    for child in store.list_children(node.get("path") or None) or []:
+        child_label = str(child.get("label") or "").strip()
+        if child_label:
+            child_labels.append(child_label)
+        if len(child_labels) >= 5:
+            break
+    memory_titles: list[str] = []
+    node_path = str(node.get("path") or "").strip()
+    if node_path:
+        # 含子孙节点（简报示例：movement 下无直接记忆，但 movement/forward 有 → 也要出现）
+        for memory in store.find_memories(node_path, include_descendants=True) or []:
+            title = str(memory.get("title") or "").strip()
+            if title:
+                memory_titles.append(title)
+            if len(memory_titles) >= 5:
+                break
+    if child_labels and memory_titles:
+        return f"{label}（涉及：{'、'.join(child_labels)}）；相关记忆：{'、'.join(memory_titles)}"
+    if child_labels:
+        return f"{label}（涉及：{'、'.join(child_labels)}）"
+    if memory_titles:
+        return f"{label}（相关记忆：{'、'.join(memory_titles)}）"
+    return f"与 {label} 相关的内容"
 
 
 def _error_detail(raw: bytes) -> str:
