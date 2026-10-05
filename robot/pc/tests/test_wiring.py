@@ -145,7 +145,9 @@ class TestEnsureLayaService(unittest.TestCase):
         laya_cls = make_laya_cls(fail_times=999)  # 一直不通 → 进程提前退出分支
         proc = FakeProc(returncode=1)
         with mock.patch.object(run_robot, "LayaClient", laya_cls), \
-                mock.patch.object(run_robot.subprocess, "Popen", return_value=proc) as popen:
+                mock.patch.object(run_robot.subprocess, "Popen", return_value=proc) as popen, \
+                mock.patch.object(run_robot, "_port_listening", return_value=False), \
+                mock.patch.object(run_robot, "_find_laya_processes", return_value=[]):
             result = ensure_laya_service({})
         self.assertFalse(result["ok"])
         self.assertTrue(result["started"])
@@ -167,6 +169,8 @@ class TestEnsureLayaService(unittest.TestCase):
         proc = FakeProc(returncode=None)
         with mock.patch.object(run_robot, "LayaClient", laya_cls), \
                 mock.patch.object(run_robot.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(run_robot, "_port_listening", return_value=False), \
+                mock.patch.object(run_robot, "_find_laya_processes", return_value=[]), \
                 mock.patch.object(run_robot, "HEALTH_POLL_INTERVAL_S", 0.01):
             result = ensure_laya_service({})
         self.assertTrue(result["ok"])
@@ -177,6 +181,8 @@ class TestEnsureLayaService(unittest.TestCase):
         proc = FakeProc(returncode=None)
         with mock.patch.object(run_robot, "LayaClient", laya_cls), \
                 mock.patch.object(run_robot.subprocess, "Popen", return_value=proc), \
+                mock.patch.object(run_robot, "_port_listening", return_value=False), \
+                mock.patch.object(run_robot, "_find_laya_processes", return_value=[]), \
                 mock.patch.object(run_robot, "HEALTH_TIMEOUT_S", 0.05), \
                 mock.patch.object(run_robot, "HEALTH_POLL_INTERVAL_S", 0.01):
             result = ensure_laya_service({})
