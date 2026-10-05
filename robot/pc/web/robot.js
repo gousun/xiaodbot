@@ -790,6 +790,23 @@ async function pollPendingActions() {
 }
 setInterval(() => { pollPendingActions(); }, 2000);
 
+/* ================= 0044 关页自动关服务：心跳 + 关页信标 ================= */
+
+/* 每 5 秒心跳一次，让服务端知道页面还开着（失败静默——服务没起/正在关闭都
+ * 不该弹错误框；标签页切到后台不算关闭，心跳照常发）。 */
+setInterval(() => {
+  fetch("/api/heartbeat", { method: "POST" }).catch(() => {});
+}, 5000);
+
+/* 关页信标：用 sendBeacon（同步且可靠，普通 fetch 在关页时可能被浏览器取消）。
+ * 服务端不立即关，而是等 close_grace_sec 宽限期——刷新页面会先触发 unload
+ * 信标、再重新加载并恢复心跳，新心跳会取消计划关闭，所以刷新不会误关服务。 */
+window.addEventListener("beforeunload", () => {
+  try {
+    navigator.sendBeacon("/api/close");
+  } catch (err) { /* 尽力而为：信标失败由服务端心跳超时兜底 */ }
+});
+
 /* ================= 启动 ================= */
 
 /* 0026：启动自检——关键动画/交互元素缺失时 console.warn 列出缺哪个 id，不静默失败 */

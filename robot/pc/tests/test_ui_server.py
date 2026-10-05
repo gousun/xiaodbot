@@ -12,12 +12,24 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 
 import action_model
+import run_robot
 from pipeline import ProcessResult
-from ui_server import ApiRouter, make_server
+from ui_server import (
+    DEFAULT_AUTO_SHUTDOWN_ON_CLOSE,
+    DEFAULT_CLOSE_GRACE_SEC,
+    DEFAULT_HEARTBEAT_TIMEOUT_SEC,
+    ApiRouter,
+    ShutdownState,
+    ShutdownWatchdog,
+    make_server,
+    shutdown_decision,
+    shutdown_settings,
+)
 from memory_store import MemoryStore
 
 
@@ -657,6 +669,380 @@ class TestPendingActions(RouterTestCase):
         self.assertEqual(payload["pending_actions"], 1)  # 只读计数，不取走
         _, payload = self.handle("GET", "/api/state")
         self.assertEqual(payload["pending_actions"], 1)
+
+
+# ---- 0044：关闭网页自动关服务（心跳 /api/heartbeat + 关页信标 /api/close + 看门狗） ----
+
+class TestShutdownDecision(unittest.TestCase):
+    """纯函数 shutdown_decision：不关 → None，该关 → 原因字符串。"""
+
+    def test_disabled_never_closes(self):
+        # auto_shutdown_on_close=false → 什么都不做（即使心跳超时、计划已到）
+        self.assertIsNone(shutdown_decision(
+            now=1000.0, last_heartbeat=0.0, pending_close_at=10.0,
+            enabled=False, heartbeat_timeout_sec=30.0))
+
+    def test_never_heartbeat_never_closes(self):
+        # 关键回归：从未收到任何心跳（--no-browser 无头运行 / 自动化探针）→ 永不关闭
+        self.assertIsNone(shutdown_decision(
+            now=100000.0, last_heartbeat=None, pending_close_at=1.0,
+            enabled=True, heartbeat_timeout_sec=30.0))
+
+    def test_pending_close_reached_fires_close_signal(self):
+        rule = dict(enabled=True, heartbeat_timeout_sec=30.0)
+        self.assertIsNone(shutdown_decision(now=7.999, last_heartbeat=0.0,
+                                            pending_close_at=8.0, **rule))  # 宽限期内
+        self.assertEqual(shutdown_decision(now=8.0, last_heartbeat=0.0,
+                                           pending_close_at=8.0, **rule), "close_signal")
+
+    def test_heartbeat_timeout_fires(self):
+        rule = dict(enabled=True, heartbeat_timeout_sec=30.0, pending_close_at=None)
+        self.assertIsNone(shutdown_decision(now=30.0, last_heartbeat=0.0, **rule))  # 恰到点不算超时
+        self.assertEqual(shutdown_decision(now=30.5, last_heartbeat=0.0, **rule),
+                         "heartbeat_timeout")
+
+    def test_pending_takes_precedence_over_timeout(self):
+        self.assertEqual(shutdown_decision(
+            now=100.0, last_heartbeat=0.0, pending_close_at=8.0,
+            enabled=True, heartbeat_timeout_sec=30.0), "close_signal")
+
+
+class TestShutdownState(unittest.TestCase):
+    def test_fresh_state_has_no_heartbeat_and_no_pending(self):
+        state = ShutdownState()
+        self.assertEqual(state.snapshot(), (None, None))
+        self.assertFalse(state.shutdown_pending)
+
+    def test_close_sets_pending_time_without_immediate_action(self):
+        state = ShutdownState()
+        state.record_heartbeat(now=100.0)
+        pending_at = state.request_close(now=100.0, grace_sec=8.0)
+        self.assertEqual(pending_at, 108.0)  # 计划在未来 → 不是立即关闭
+        self.assertTrue(state.shutdown_pending)
+        self.assertEqual(state.snapshot(), (100.0, 108.0))
+
+    def test_heartbeat_cancels_pending_close(self):
+        # 关键：刷新页面 = unload 信标 → 重新加载 → 心跳；心跳必须取消计划关闭
+        state = ShutdownState()
+        state.request_close(now=10.0, grace_sec=8.0)
+        self.assertTrue(state.shutdown_pending)
+        state.record_heartbeat(now=12.0)
+        self.assertFalse(state.shutdown_pending)
+        self.assertEqual(state.snapshot(), (12.0, None))
+
+
+class TestShutdownWatchdog(unittest.TestCase):
+    """假时钟 + 假 shutdown 回调：绝不真的关掉测试进程。"""
+
+    def make_watchdog(self, state, *, now, enabled=True, heartbeat_timeout_sec=30.0):
+        fired = []
+        clock = {"now": float(now)}
+        watchdog = ShutdownWatchdog(
+            None, state, enabled=enabled, heartbeat_timeout_sec=heartbeat_timeout_sec,
+            clock=lambda: clock["now"], on_shutdown=fired.append)
+        return watchdog, fired, clock
+
+    def test_grace_expiry_fires_close_signal(self):
+        state = ShutdownState()
+        state.record_heartbeat(now=0.0)
+        state.request_close(now=0.0, grace_sec=8.0)
+        watchdog, fired, clock = self.make_watchdog(state, now=5.0)
+        self.assertIsNone(watchdog.check_once())  # 宽限期内不关
+        self.assertEqual(fired, [])
+        clock["now"] = 8.0
+        self.assertEqual(watchdog.check_once(), "close_signal")
+        self.assertEqual(fired, ["close_signal"])
+        self.assertEqual(watchdog.reason, "close_signal")
+
+    def test_heartbeat_during_grace_cancels_close(self):
+        state = ShutdownState()
+        state.record_heartbeat(now=0.0)
+        state.request_close(now=0.0, grace_sec=8.0)
+        watchdog, fired, clock = self.make_watchdog(state, now=0.0)
+        state.record_heartbeat(now=5.0)  # 宽限期内新心跳（刷新后页面回来了）
+        clock["now"] = 20.0
+        self.assertIsNone(watchdog.check_once())  # 计划已被心跳取消 → 不关
+        self.assertEqual(fired, [])
+
+    def test_heartbeat_timeout_fires_without_close_beacon(self):
+        # 页面崩溃/被强杀的兜底：没有 /api/close，心跳静默超时也触发关闭
+        state = ShutdownState()
+        state.record_heartbeat(now=0.0)
+        watchdog, fired, clock = self.make_watchdog(state, now=29.0)
+        self.assertIsNone(watchdog.check_once())
+        clock["now"] = 31.0
+        self.assertEqual(watchdog.check_once(), "heartbeat_timeout")
+        self.assertEqual(fired, ["heartbeat_timeout"])
+
+    def test_never_heartbeat_never_fires(self):
+        state = ShutdownState()
+        watchdog, fired, _ = self.make_watchdog(state, now=100000.0)
+        self.assertIsNone(watchdog.check_once())
+        self.assertEqual(fired, [])
+
+    def test_disabled_never_fires(self):
+        state = ShutdownState()
+        state.record_heartbeat(now=0.0)
+        state.request_close(now=0.0, grace_sec=8.0)
+        watchdog, fired, _ = self.make_watchdog(state, now=100000.0, enabled=False)
+        self.assertIsNone(watchdog.check_once())
+        self.assertEqual(fired, [])
+
+    def test_run_loop_fires_once_via_thread(self):
+        # 真 daemon 线程 + 假时钟：run() 循环里触发一次后退出，不重复触发
+        state = ShutdownState()
+        state.record_heartbeat(now=0.0)
+        times = iter([1.0, 50.0])
+        clock = lambda: next(times, 50.0)  # noqa: E731
+        fired = threading.Event()
+        reasons: list[str] = []
+
+        def on_shutdown(reason: str) -> None:
+            reasons.append(reason)
+            fired.set()
+
+        watchdog = ShutdownWatchdog(None, state, enabled=True, heartbeat_timeout_sec=30.0,
+                                    interval_sec=0.05, clock=clock, on_shutdown=on_shutdown)
+        watchdog.start()
+        try:
+            self.assertTrue(fired.wait(timeout=5.0))
+            self.assertEqual(reasons, ["heartbeat_timeout"])
+        finally:
+            watchdog.stop()
+            watchdog.join(timeout=5.0)
+        self.assertFalse(watchdog.is_alive())
+
+    def test_default_shutdown_stops_real_serve_forever(self):
+        # 默认关闭回调 = httpd.shutdown()：必须能真正停掉 serve_forever 且不死锁
+        server = make_server("127.0.0.1", 0, {"auto_shutdown_on_close": False})
+        self.addCleanup(server.server_close)
+        server.watchdog.stop()  # make_server 自动起的那只：disabled 也不会触发，纯卫生
+        state = ShutdownState()
+        state.record_heartbeat(now=0.0)
+        served = threading.Thread(target=server.serve_forever, daemon=True)
+        served.start()
+        watchdog = ShutdownWatchdog(server, state, enabled=True, heartbeat_timeout_sec=30.0,
+                                    clock=lambda: 100.0)
+        self.assertEqual(watchdog.check_once(), "heartbeat_timeout")
+        served.join(timeout=5.0)
+        self.assertFalse(served.is_alive())
+
+
+class TestShutdownSettings(unittest.TestCase):
+    def test_defaults(self):
+        self.assertEqual(shutdown_settings({}), {
+            "auto_shutdown_on_close": DEFAULT_AUTO_SHUTDOWN_ON_CLOSE,
+            "heartbeat_timeout_sec": DEFAULT_HEARTBEAT_TIMEOUT_SEC,
+            "close_grace_sec": DEFAULT_CLOSE_GRACE_SEC,
+        })
+        self.assertTrue(DEFAULT_AUTO_SHUTDOWN_ON_CLOSE)
+        self.assertEqual(DEFAULT_HEARTBEAT_TIMEOUT_SEC, 30.0)
+        self.assertEqual(DEFAULT_CLOSE_GRACE_SEC, 8.0)
+
+    def test_reads_ui_section_with_coercion(self):
+        settings = shutdown_settings({"ui": {"auto_shutdown_on_close": "no",
+                                             "heartbeat_timeout_sec": 45,
+                                             "close_grace_sec": "3"}})
+        self.assertFalse(settings["auto_shutdown_on_close"])
+        self.assertEqual(settings["heartbeat_timeout_sec"], 45.0)
+        self.assertEqual(settings["close_grace_sec"], 3.0)
+
+    def test_junk_values_fall_back_to_defaults(self):
+        settings = shutdown_settings({"ui": {"heartbeat_timeout_sec": "abc",
+                                             "close_grace_sec": None,
+                                             "auto_shutdown_on_close": 0}})
+        self.assertEqual(settings["heartbeat_timeout_sec"], 30.0)
+        self.assertEqual(settings["close_grace_sec"], 8.0)
+        self.assertFalse(settings["auto_shutdown_on_close"])  # 0 → False
+
+
+class HeartbeatRouterTestCase(RouterTestCase):
+    """在通用 ctx 上补 0044 的 shutdown 状态与配置。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.ctx["shutdown"] = ShutdownState()
+        self.ctx["auto_shutdown_on_close"] = True
+        self.ctx["heartbeat_timeout_sec"] = 30.0
+        self.ctx["close_grace_sec"] = 8.0
+
+
+class TestHeartbeatEndpoint(HeartbeatRouterTestCase):
+    def test_heartbeat_returns_ok_and_records_time(self):
+        before = time.monotonic()
+        status, payload = self.handle("POST", "/api/heartbeat")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["shutdown_pending"])  # 没有计划中的关闭
+        last, pending = self.ctx["shutdown"].snapshot()
+        self.assertIsNone(pending)
+        self.assertIsNotNone(last)  # 用 time.monotonic() 记录了时间
+        self.assertGreaterEqual(last, before - 1.0)
+        self.assertLess(last, time.monotonic() + 1.0)
+
+    def test_heartbeat_reports_pending_close_and_cancels_it(self):
+        shutdown = self.ctx["shutdown"]
+        shutdown.request_close(now=time.monotonic(), grace_sec=8.0)
+        status, payload = self.handle("POST", "/api/heartbeat")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["shutdown_pending"])   # 回报本次心跳前有计划关闭
+        self.assertFalse(shutdown.shutdown_pending)    # 且已被心跳取消
+
+    def test_heartbeat_missing_state_500(self):
+        ctx = dict(self.ctx)
+        ctx.pop("shutdown")
+        status, payload = self.router.handle("POST", "/api/heartbeat", {}, None, ctx)
+        self.assertEqual(status, 500)
+        self.assertIn("error", payload)
+
+
+class TestCloseEndpoint(HeartbeatRouterTestCase):
+    def test_close_sets_planned_shutdown_not_immediate(self):
+        before = time.monotonic()
+        status, payload = self.handle("POST", "/api/close")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["grace_sec"], 8.0)
+        shutdown = self.ctx["shutdown"]
+        self.assertTrue(shutdown.shutdown_pending)  # 只设置计划时间，没有立即关闭
+        _, pending = shutdown.snapshot()
+        self.assertGreater(pending, before)          # 计划在未来
+        self.assertLessEqual(pending, before + 9.0)  # = now + grace_sec
+
+    def test_close_missing_state_500(self):
+        ctx = dict(self.ctx)
+        ctx.pop("shutdown")
+        status, payload = self.router.handle("POST", "/api/close", {}, None, ctx)
+        self.assertEqual(status, 500)
+        self.assertIn("error", payload)
+
+    def test_heartbeat_and_close_wrong_method_405(self):
+        status, payload = self.handle("GET", "/api/heartbeat")
+        self.assertEqual(status, 405)
+        status, payload = self.handle("GET", "/api/close")
+        self.assertEqual(status, 405)
+
+
+class TestWatchdogWithRouter(HeartbeatRouterTestCase):
+    def test_pending_close_does_not_affect_normal_requests(self):
+        self.handle("POST", "/api/close")
+        status, payload = self.handle("GET", "/api/state")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["stats"]["processed"], 9)
+        self.handle("POST", "/api/heartbeat")  # 心跳期间 /api/state 照常
+        status, payload = self.handle("GET", "/api/state")
+        self.assertEqual(status, 200)
+
+
+class TestMakeServerShutdownWiring(unittest.TestCase):
+    def test_make_server_injects_state_and_starts_watchdog(self):
+        server = make_server("127.0.0.1", 0, {})  # 空 ctx 也能工作
+        try:
+            self.assertIsInstance(server.ctx["shutdown"], ShutdownState)
+            self.assertTrue(server.watchdog.is_alive())
+        finally:
+            server.watchdog.stop()
+            server.server_close()
+
+    def test_make_server_respects_disabled_flag(self):
+        server = make_server("127.0.0.1", 0, {"auto_shutdown_on_close": False})
+        try:
+            self.assertFalse(server.watchdog._enabled)
+        finally:
+            server.watchdog.stop()
+            server.server_close()
+
+
+class TestRunRobotAutoShutdown(unittest.TestCase):
+    """run_robot 的 --no-auto-shutdown：参数解析 + 配置覆盖 + ctx 注入。"""
+
+    def test_parse_args_flag(self):
+        self.assertTrue(run_robot.parse_args(["--no-auto-shutdown"]).no_auto_shutdown)
+        self.assertFalse(run_robot.parse_args([]).no_auto_shutdown)
+
+    def test_override_forces_ui_flag_false(self):
+        cfg = {"ui": {"port": 8080, "auto_shutdown_on_close": True}}
+        run_robot.apply_auto_shutdown_override(cfg, disabled=True)
+        self.assertIs(cfg["ui"]["auto_shutdown_on_close"], False)
+        self.assertEqual(cfg["ui"]["port"], 8080)  # 其余键保留
+
+    def test_override_creates_missing_ui_section(self):
+        cfg: dict = {}
+        run_robot.apply_auto_shutdown_override(cfg, disabled=True)
+        self.assertIs(cfg["ui"]["auto_shutdown_on_close"], False)
+
+    def test_override_disabled_leaves_config_alone(self):
+        cfg = {"ui": {"auto_shutdown_on_close": True}}
+        run_robot.apply_auto_shutdown_override(cfg, disabled=False)
+        self.assertIs(cfg["ui"]["auto_shutdown_on_close"], True)
+
+    def test_build_context_injects_shutdown_keys(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        store = MemoryStore(os.path.join(tmp.name, "memory.db"))
+        self.addCleanup(store.close)
+        ctx = run_robot.build_context(
+            {"ui": {"auto_shutdown_on_close": False, "heartbeat_timeout_sec": 45}},
+            store=store, laya=object(), reply=object(), agent=object(),
+        )
+        self.assertIsInstance(ctx["shutdown"], ShutdownState)
+        self.assertIs(ctx["auto_shutdown_on_close"], False)
+        self.assertEqual(ctx["heartbeat_timeout_sec"], 45.0)
+        self.assertEqual(ctx["close_grace_sec"], DEFAULT_CLOSE_GRACE_SEC)
+
+
+class TestAutoShutdownHttp(unittest.TestCase):
+    """真实 HTTP 上的心跳/关页信标：禁用看门狗，测试进程绝不会被真的关掉。"""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._tmp = tempfile.TemporaryDirectory()
+        store = MemoryStore(os.path.join(cls._tmp.name, "memory.db"))
+        ctx = {
+            "pipeline": FakePipeline(),
+            "store": store,
+            "agent": FakeAgent(),
+            "laya_health": {"ok": True},
+            "builtins": action_model.builtin_actions(),
+            "idle_interval_sec": 600,
+            "auto_shutdown_on_close": False,
+        }
+        cls.server = make_server("127.0.0.1", 0, ctx)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.watchdog.stop()
+        cls.server.server_close()
+        cls.thread.join(timeout=5)
+        cls.server.ctx["store"].close()
+        cls._tmp.cleanup()
+
+    def test_heartbeat_roundtrip(self):
+        # 0044 修复：本类共用一台服务器，而 %c%test_close_...%c% 按字母序先跑、
+        # 已经安排过一次关闭，状态会泄漏到这里（首跳 shutdown_pending 可能为 True）。
+        # 该字段的文档语义是"**本次心跳之前**有没有待关闭"，所以改为断言**顺序无关**的性质：
+        # 心跳必定取消待关闭 → 紧随其后的第二次心跳必然报 False。
+        status, raw, _ = http_request(self.port, "POST", "/api/heartbeat")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw)["ok"])
+        status, raw, _ = http_request(self.port, "POST", "/api/heartbeat")
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(raw)["shutdown_pending"])
+
+    def test_close_roundtrip_and_state_still_served(self):
+        status, raw, _ = http_request(self.port, "POST", "/api/close")
+        self.assertEqual(status, 200)
+        payload = json.loads(raw)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["grace_sec"], 8.0)
+        status, raw, _ = http_request(self.port, "GET", "/api/state")
+        self.assertEqual(status, 200)  # 有计划关闭也不影响正常请求
+        self.assertTrue(json.loads(raw)["ok"])
 
 
 if __name__ == "__main__":

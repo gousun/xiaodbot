@@ -12,7 +12,11 @@ GET /api/pending_actions (0040: take + clear the background agent's delayed
 actions), GET /api/persona (0043: read-only persona text + revision info),
 GET /api/memory/tree, GET /api/memory/search?q=, GET /api/memory/node?path=,
 GET /api/memory/{id}, POST /api/agent/organize, GET /api/agent/jobs?limit=,
-GET /api/action/builtins, POST /api/idle/tick.  Static files come from
+GET /api/action/builtins, POST /api/idle/tick,
+POST /api/heartbeat + POST /api/close (0044: page-liveness beacon +
+close-signal beacon, served to a watchdog daemon that shuts the server down
+when the UI page is gone — it never fires while no heartbeat was ever seen,
+so headless ``--no-browser`` runs are unaffected).  Static files come from
 ``web/`` (root -> index.html); any path containing ``..`` is 404'd.
 
 Every internal exception becomes ``{"ok": false, "error": "..."}`` with HTTP
@@ -26,9 +30,11 @@ import dataclasses
 import json
 import logging
 import os
+import threading
+import time
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, unquote, urlparse
 
 import action_model
@@ -42,6 +48,13 @@ log = logging.getLogger("xiaozhi.ui")
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
 WEB_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+
+# --- 0044：关网页自动关服务（心跳 + 关页信标 + 看门狗）的默认配置 ---
+
+DEFAULT_AUTO_SHUTDOWN_ON_CLOSE = True
+DEFAULT_HEARTBEAT_TIMEOUT_SEC = 30.0   # 多久没心跳就认为页面已关闭
+DEFAULT_CLOSE_GRACE_SEC = 8.0          # 收到关页信标后的宽限期（容忍刷新）
+WATCHDOG_INTERVAL_SEC = 2.0            # 看门狗巡检间隔
 
 _CONTENT_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -95,6 +108,176 @@ def _mask_config(cfg: dict) -> dict:
     return masked
 
 
+# --- auto shutdown (0044)：心跳/关页信标的状态与看门狗 -------------------------
+
+def _flag(value: Any, default: bool) -> bool:
+    """Coerce a config value to bool; None/junk falls back to ``default``."""
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _seconds(value: Any, default: float, minimum: float = 1.0) -> float:
+    """Coerce a config value to a finite number of seconds >= minimum."""
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if number != number:  # NaN
+        return default
+    return max(minimum, number)
+
+
+def shutdown_settings(config: Mapping[str, Any] | None) -> dict:
+    """Normalize the 0044 keys of the ``ui`` config section (shared by ctx builders)."""
+    ui_cfg = (config or {}).get("ui") or {}
+    return {
+        "auto_shutdown_on_close": _flag(ui_cfg.get("auto_shutdown_on_close"),
+                                        DEFAULT_AUTO_SHUTDOWN_ON_CLOSE),
+        "heartbeat_timeout_sec": _seconds(ui_cfg.get("heartbeat_timeout_sec"),
+                                          DEFAULT_HEARTBEAT_TIMEOUT_SEC),
+        "close_grace_sec": _seconds(ui_cfg.get("close_grace_sec"),
+                                    DEFAULT_CLOSE_GRACE_SEC),
+    }
+
+
+class ShutdownState:
+    """Thread-safe heartbeat / planned-close bookkeeping (monotonic clock)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last_heartbeat: float | None = None
+        self._pending_close_at: float | None = None
+
+    def record_heartbeat(self, now: float) -> None:
+        """Store the latest heartbeat and cancel any planned close（刷新页面不误关）."""
+        with self._lock:
+            self._last_heartbeat = float(now)
+            self._pending_close_at = None
+
+    def request_close(self, now: float, grace_sec: float) -> float:
+        """Schedule a close at ``now + grace_sec``; returns that timestamp."""
+        pending_at = float(now) + float(grace_sec)
+        with self._lock:
+            self._pending_close_at = pending_at
+        return pending_at
+
+    def snapshot(self) -> tuple[float | None, float | None]:
+        with self._lock:
+            return self._last_heartbeat, self._pending_close_at
+
+    @property
+    def shutdown_pending(self) -> bool:
+        with self._lock:
+            return self._pending_close_at is not None
+
+
+def shutdown_decision(
+    now: float,
+    last_heartbeat: float | None,
+    pending_close_at: float | None,
+    *,
+    enabled: bool = True,
+    heartbeat_timeout_sec: float = DEFAULT_HEARTBEAT_TIMEOUT_SEC,
+) -> str | None:
+    """Pure watchdog rule: return a shutdown reason or ``None`` (keep serving).
+
+    Checked in order:
+    1. disabled (``ui.auto_shutdown_on_close=false``) → 不关；
+    2. 从未收到过任何心跳 → 不关（关键：``--no-browser`` 无头运行与自动化探针
+       永不自动退出）；
+    3. 计划关闭时间已到（``/api/close`` 信标 + 宽限期，心跳会取消计划）→
+       ``close_signal``；
+    4. 最近心跳距今超过 ``heartbeat_timeout_sec`` → ``heartbeat_timeout``
+       （页面崩溃/被强杀的兜底）。
+    """
+    if not enabled:
+        return None
+    if last_heartbeat is None:
+        return None
+    if pending_close_at is not None and now >= pending_close_at:
+        return "close_signal"
+    if now - last_heartbeat > heartbeat_timeout_sec:
+        return "heartbeat_timeout"
+    return None
+
+
+class ShutdownWatchdog(threading.Thread):
+    """Daemon watchdog：随服务启动，每 ``interval_sec`` 判定一次是否该自动关闭。
+
+    判定逻辑抽在纯函数 :func:`shutdown_decision`；``clock`` / ``on_shutdown``
+    可注入，测试用假时钟 + 假回调（或 :meth:`check_once`），不需要真线程真时钟。
+    """
+
+    def __init__(
+        self,
+        server: Any | None,
+        state: ShutdownState,
+        *,
+        enabled: bool = True,
+        heartbeat_timeout_sec: float = DEFAULT_HEARTBEAT_TIMEOUT_SEC,
+        interval_sec: float = WATCHDOG_INTERVAL_SEC,
+        clock: Callable[[], float] | None = None,
+        on_shutdown: Callable[[str], None] | None = None,
+    ) -> None:
+        super().__init__(name="ui-shutdown-watchdog", daemon=True)
+        self._server = server
+        self._state = state
+        self._enabled = bool(enabled)
+        self._heartbeat_timeout_sec = _seconds(heartbeat_timeout_sec,
+                                               DEFAULT_HEARTBEAT_TIMEOUT_SEC)
+        self._interval_sec = max(0.05, float(interval_sec))
+        self._clock = clock or time.monotonic
+        self._on_shutdown = on_shutdown or self._default_shutdown
+        self._stop_event = threading.Event()
+        self.reason: str | None = None  # 触发过则记录原因，便于排查/测试
+
+    def _default_shutdown(self, reason: str) -> None:
+        # shutdown() 必须在非请求处理线程里调（这里就是 watchdog 线程），否则会
+        # 等待 serve_forever 返回而死锁；serve_forever 退出后由主线程的 finally
+        # 统一 server_close / 关记忆库。
+        log.info("UI 页面已离开，自动关闭服务（原因: %s）", reason)
+        if self._server is None:
+            return
+        try:
+            self._server.shutdown()
+        except Exception:  # noqa: BLE001 - 关闭失败也不许让 watchdog 崩出堆栈
+            log.exception("auto shutdown failed")
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def run(self) -> None:
+        while not self._stop_event.wait(self._interval_sec):
+            if self.check_once() is not None:
+                return
+
+    def check_once(self) -> str | None:
+        """单次判定（测试/手动探针用）：该关则执行回调并返回原因。"""
+        last_heartbeat, pending_close_at = self._state.snapshot()
+        reason = shutdown_decision(
+            self._clock(),
+            last_heartbeat,
+            pending_close_at,
+            enabled=self._enabled,
+            heartbeat_timeout_sec=self._heartbeat_timeout_sec,
+        )
+        if reason is not None:
+            self.reason = reason
+            try:
+                self._on_shutdown(reason)
+            except Exception:  # noqa: BLE001 - 回调失败不许让线程崩出堆栈
+                log.exception("auto-shutdown callback failed")
+            return reason
+        return None
+
+
 class ApiRouter:
     """Pure request router — no sockets, no globals, fully unit-testable."""
 
@@ -132,6 +315,8 @@ class ApiRouter:
             ("GET", "/api/agent/jobs"): self._api_agent_jobs,
             ("GET", "/api/action/builtins"): self._api_action_builtins,
             ("POST", "/api/idle/tick"): self._api_idle_tick,
+            ("POST", "/api/heartbeat"): self._api_heartbeat,
+            ("POST", "/api/close"): self._api_close,
         }
         handler = handlers.get((method, path))
         if handler is not None:
@@ -365,6 +550,32 @@ class ApiRouter:
             return 200, {"ok": True, "ran": False}
         return 200, {"ok": True, "ran": True, "result": result}
 
+    def _api_heartbeat(self, ctx: Mapping[str, Any], query: dict, payload: dict) -> tuple[int, dict]:
+        """0044：页面心跳——记录最近心跳时间并取消待执行的关闭（刷新页面不误关）。
+
+        ``shutdown_pending`` 回报的是本次心跳之前有没有计划中的关闭
+        （心跳本身总会取消它，所以处理完之后永远是 False）。
+        """
+        state = ctx.get("shutdown")
+        if state is None:
+            raise RuntimeError("shutdown state is not configured")
+        shutdown_pending = state.shutdown_pending
+        state.record_heartbeat(time.monotonic())
+        return 200, {"ok": True, "shutdown_pending": shutdown_pending}
+
+    def _api_close(self, ctx: Mapping[str, Any], query: dict, payload: dict) -> tuple[int, dict]:
+        """0044：关页信标——不立即关闭，安排 now+close_grace_sec 的计划关闭。
+
+        宽限期的作用是容忍刷新：刷新会先触发 unload 信标再重新加载页面，
+        新页面的心跳（5s 内）会取消这个计划关闭。
+        """
+        state = ctx.get("shutdown")
+        if state is None:
+            raise RuntimeError("shutdown state is not configured")
+        grace_sec = _seconds(ctx.get("close_grace_sec"), DEFAULT_CLOSE_GRACE_SEC)
+        state.request_close(time.monotonic(), grace_sec)
+        return 200, {"ok": True, "grace_sec": grace_sec}
+
     def _laya_health(self, ctx: Mapping[str, Any]) -> dict:
         value = ctx.get("laya_health")
         if callable(value):
@@ -388,6 +599,7 @@ class UiHTTPServer(ThreadingHTTPServer):
         super().__init__(address, UiRequestHandler)
         self.ctx = dict(ctx)
         self.web_root = web_root
+        self.watchdog: ShutdownWatchdog | None = None  # make_server 里启动并挂上来
 
 
 class UiRequestHandler(BaseHTTPRequestHandler):
@@ -480,8 +692,25 @@ def _read_config_file(path: str = "config.json") -> dict:
 
 
 def make_server(host: str, port: int, ctx: Mapping[str, Any], web_root: str | None = None) -> ThreadingHTTPServer:
-    """Bind the UI server; ``port=0`` picks a random free port (tests)."""
-    return UiHTTPServer((host, int(port)), ctx, web_root or WEB_ROOT)
+    """Bind the UI server; ``port=0`` picks a random free port (tests).
+
+    0044：缺省注入 ShutdownState 并随服务启动自动关闭看门狗（daemon）。
+    从未收到心跳时看门狗永不触发，无头 ``--no-browser`` 运行与自动化探针
+    不受影响；ctx 里 ``auto_shutdown_on_close=false`` 可整体禁用。
+    """
+    full_ctx = dict(ctx)
+    full_ctx.setdefault("shutdown", ShutdownState())
+    server = UiHTTPServer((host, int(port)), full_ctx, web_root or WEB_ROOT)
+    watchdog = ShutdownWatchdog(
+        server,
+        full_ctx["shutdown"],
+        enabled=_flag(full_ctx.get("auto_shutdown_on_close"), DEFAULT_AUTO_SHUTDOWN_ON_CLOSE),
+        heartbeat_timeout_sec=_seconds(full_ctx.get("heartbeat_timeout_sec"),
+                                       DEFAULT_HEARTBEAT_TIMEOUT_SEC),
+    )
+    watchdog.start()
+    server.watchdog = watchdog
+    return server
 
 
 def build_ctx(config_path: str = "config.json") -> dict:
@@ -503,7 +732,7 @@ def build_ctx(config_path: str = "config.json") -> dict:
         except Exception as exc:  # noqa: BLE001 - offline is a normal state
             return {"ok": False, "error": str(exc)}
 
-    return {
+    ctx = {
         "pipeline": pipeline,
         "store": store,
         "agent": agent,
@@ -511,7 +740,10 @@ def build_ctx(config_path: str = "config.json") -> dict:
         "builtins": action_model.builtin_actions(),
         "idle_interval_sec": normalize_idle_interval((cfg.get("agent") or {}).get("idle_interval_sec")),
         "config_path": config_path,
+        "shutdown": ShutdownState(),  # 0044：心跳/关页信标状态
     }
+    ctx.update(shutdown_settings(cfg))
+    return ctx
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -529,6 +761,12 @@ def main(argv: list[str] | None = None) -> int:
 
     ctx = build_ctx(args.config)
     server = make_server(host, port, ctx)
+    ui_settings = shutdown_settings(cfg)
+    if ui_settings["auto_shutdown_on_close"]:
+        log.info("关闭网页将自动退出服务（心跳超时 %.0fs / 关页宽限 %.0fs）",
+                 ui_settings["heartbeat_timeout_sec"], ui_settings["close_grace_sec"])
+    else:
+        log.info("自动关闭已禁用（ui.auto_shutdown_on_close=false）")
     log.info("UI listening on http://%s:%d", host, server.server_address[1])
     try:
         server.serve_forever()

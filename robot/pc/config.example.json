@@ -85,8 +85,12 @@
     "max_chars": 400
   },
   "ui": {
+    "_comment": "0044 关页自动关服务：auto_shutdown_on_close=关闭网页后自动退出服务进程（默认 true）；heartbeat_timeout_sec=多久没心跳判定页面已关闭（默认 30，页面崩溃/被强杀的兜底）；close_grace_sec=收到关页信标后的宽限期，容忍刷新（默认 8）。调试/自动化可加 --no-auto-shutdown 强制禁用",
     "host": "127.0.0.1",
     "port": 8080,
-    "open_browser": true
+    "open_browser": true,
+    "auto_shutdown_on_close": true,
+    "heartbeat_timeout_sec": 30,
+    "close_grace_sec": 8
   }
 }

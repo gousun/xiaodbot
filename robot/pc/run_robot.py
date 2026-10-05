@@ -6,7 +6,8 @@ Laya service is up (spawns ``laya_service.py --warmup`` with the F:\\laya
 venv when needed; idempotent), starts the Web UI (§9) and a background idle
 scheduler (§6), then serves until Ctrl+C.
 
-    python run_robot.py [--port N] [--no-laya] [--no-browser] [--config path]
+    python run_robot.py [--port N] [--no-laya] [--no-browser]
+                        [--no-auto-shutdown] [--config path]
 
 Stdlib only (subprocess/threading/webbrowser/argparse/pathlib) plus the
 in-repo modules.
@@ -32,7 +33,7 @@ from laya_client import LayaClient, LayaError
 from llm_reply import ReplyGenerator
 from memory_store import MemoryStore
 from pipeline import ProcessingPipeline
-from ui_server import make_server
+from ui_server import ShutdownState, make_server, shutdown_settings
 
 log = logging.getLogger("xiaozhi.run_robot")
 
@@ -95,6 +96,10 @@ def build_context(
         "builtins": action_model.builtin_actions(),
         "laya_health": getattr(laya, "health", None),
         "idle_interval_sec": int((cfg.get("agent") or {}).get("idle_interval_sec") or 600),
+        # 0044：心跳/关页信标状态 + 自动关闭配置（--no-auto-shutdown 已在
+        # main 里把 ui.auto_shutdown_on_close 改写为 false，这里只是透传）
+        "shutdown": ShutdownState(),
+        **shutdown_settings(cfg),
     }
 
 
@@ -186,15 +191,32 @@ class IdleScheduler:
             self._thread = None
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="小 S 机器人一键总装启动（设计 §2/§10）")
     parser.add_argument("--port", type=int, default=None, help="UI 端口覆盖（0=随机；默认 config ui.port=8080）")
     parser.add_argument("--no-laya", action="store_true", help="跳过 Laya 服务自动拉起")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    parser.add_argument("--no-auto-shutdown", action="store_true",
+                        help="禁用“关闭网页自动退出服务”（调试/自动化用，0044）")
     parser.add_argument("--config", default="config.json")
-    args = parser.parse_args(argv)
+    return parser.parse_args(argv)
+
+
+def apply_auto_shutdown_override(config: dict, *, disabled: bool) -> dict:
+    """0044：``--no-auto-shutdown`` 时强制 ui.auto_shutdown_on_close=false。"""
+    if disabled:
+        ui = config.setdefault("ui", {})
+        if not isinstance(ui, dict):
+            ui = config["ui"] = {}
+        ui["auto_shutdown_on_close"] = False
+    return config
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
 
     cfg = _read_config(args.config)
+    apply_auto_shutdown_override(cfg, disabled=args.no_auto_shutdown)
     _log("step 1/5 配置就绪")
 
     if args.no_laya:
@@ -216,6 +238,10 @@ def main(argv: list[str] | None = None) -> int:
     server = make_server(host, port, ctx)
     actual_port = server.server_address[1]
     _log(f"step 4/5 Web UI: http://{host}:{actual_port}")
+    if ctx.get("auto_shutdown_on_close"):
+        _log("关闭网页将自动退出服务（刷新有宽限；调试/自动化可加 --no-auto-shutdown）")
+    else:
+        _log("自动关闭已禁用")
 
     robot_cfg = cfg.get("robot") or {}
     scheduler = IdleScheduler(ctx["pipeline"], tick_sec=float(robot_cfg.get("idle_tick_sec") or 30.0))
