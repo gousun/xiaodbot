@@ -9,7 +9,8 @@ forwards.  ``ctx`` carries ``pipeline`` / ``store`` / ``agent`` /
 
 Endpoints: GET /api/state, POST /api/input,
 GET /api/pending_actions (0040: take + clear the background agent's delayed
-actions), GET /api/memory/tree, GET /api/memory/search?q=, GET /api/memory/node?path=,
+actions), GET /api/persona (0043: read-only persona text + revision info),
+GET /api/memory/tree, GET /api/memory/search?q=, GET /api/memory/node?path=,
 GET /api/memory/{id}, POST /api/agent/organize, GET /api/agent/jobs?limit=,
 GET /api/action/builtins, POST /api/idle/tick.  Static files come from
 ``web/`` (root -> index.html); any path containing ``..`` is 404'd.
@@ -25,6 +26,7 @@ import dataclasses
 import json
 import logging
 import os
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Mapping
 from urllib.parse import parse_qs, unquote, urlparse
@@ -119,6 +121,7 @@ class ApiRouter:
             ("GET", "/api/state"): self._api_state,
             ("POST", "/api/input"): self._api_input,
             ("GET", "/api/pending_actions"): self._api_pending_actions,
+            ("GET", "/api/persona"): self._api_persona,
             ("GET", "/api/config"): self._api_config_get,
             ("POST", "/api/config"): self._api_config_post,
             ("GET", "/api/memory/tree"): self._api_memory_tree,
@@ -194,6 +197,27 @@ class ApiRouter:
         take = getattr(pipeline, "take_pending_actions", None)
         items = list(take()) if callable(take) else []
         return 200, {"ok": True, "actions": items}
+
+    def _api_persona(self, ctx: Mapping[str, Any], query: dict,
+                     payload: dict) -> tuple[int, dict]:
+        """0043：只读人格展示——文本 + 版本号 + 今日改进次数（不提供写接口，
+        人格只由 idle 进化改写）。"""
+        store = ctx.get("store")
+        if store is None:
+            raise RuntimeError("store is not configured")
+        data = store.get_persona()
+        midnight = datetime.combine(
+            datetime.now().date(), datetime.min.time()
+        ).isoformat(timespec="seconds")
+        return 200, {
+            "ok": True,
+            "persona": {
+                "text": str(data.get("text") or ""),
+                "revision": int(data.get("revision") or 0),
+                "updated_at": str(data.get("updated_at") or ""),
+                "revisions_today": int(store.persona_revisions_since(midnight)),
+            },
+        }
 
     def _api_input(self, ctx: Mapping[str, Any], query: dict, payload: dict) -> tuple[int, dict]:
         text = payload.get("text")

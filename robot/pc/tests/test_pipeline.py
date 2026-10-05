@@ -7,10 +7,12 @@ store is a real MemoryStore in a TemporaryDirectory; the clock is injectable.
 from __future__ import annotations
 
 import os
+import sqlite3
 import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime
 from unittest import mock
 
 from action_model import validate_action
@@ -18,7 +20,7 @@ from agent_brain import normalize_idle_interval
 from laya_client import LayaError, RouteResult
 from pipeline import ProcessingPipeline
 from protocol import ALL_TYPES, TYPE_REPLY_PACKAGE
-from memory_store import MemoryStore
+from memory_store import MemoryStore, DEFAULT_PERSONA
 
 
 def wave_spec() -> dict:
@@ -108,9 +110,11 @@ class FakeReply:
         self.calls: list[dict] = []
 
     # 0042a：pipeline 现在总是传 context_summary，假件必须收下并记录（默认 "" 不影响既有断言）
-    def generate_with_fallback(self, user_text, memory=None, *, history=None, context_summary=""):
+    # 0043：pipeline 现在总是传 persona，同理收下并记录（夹具形参调整，不是断言改动）
+    def generate_with_fallback(self, user_text, memory=None, *, history=None, context_summary="",
+                               persona=""):
         self.calls.append({"user_text": user_text, "memory": memory, "history": history,
-                           "context_summary": context_summary})
+                           "context_summary": context_summary, "persona": persona})
         return (self.text, self.fell_back)
 
 
@@ -142,12 +146,14 @@ class PipelineTestCase(unittest.TestCase):
         self.store.close()
         self._tmp.cleanup()
 
-    def pipeline(self, *, laya=None, reply=None, agent=None, config=None, clock=None) -> ProcessingPipeline:
+    def pipeline(self, *, laya=None, reply=None, agent=None, persona_llm=None, config=None,
+                 clock=None) -> ProcessingPipeline:
         return ProcessingPipeline(
             self.store,
             laya=laya if laya is not None else FakeLaya(route_result=miss_route()),
             reply=reply if reply is not None else FakeReply(),
             agent=agent if agent is not None else FakeAgent(),
+            persona_llm=persona_llm,
             config=config if config is not None else {},
             clock=clock,
         )
@@ -1157,6 +1163,123 @@ class TestContextSummaryPassing(PipelineTestCase):
         self.assertEqual(result.route_reason, "miss_reply_first")
         self.assertEqual(len(reply.calls), 1)
         self.assertEqual(reply.calls[0]["context_summary"], "")
+
+
+# ---- 0043：人格文本注入 + idle 自我进化 ---------------------------------------
+
+class FakePersonaLLM:
+    """0043：人格进化 LLM 替身（duck-typed 流式客户端），记录收到的 prompt。"""
+
+    def __init__(self, chunks: list | None = None, error: Exception | None = None) -> None:
+        self.chunks = list(chunks or [])
+        self.error = error
+        self.prompts: list[str] = []
+
+    async def stream_chat(self, prompt: str):
+        self.prompts.append(prompt)
+        if self.error is not None:
+            raise self.error
+        for chunk in self.chunks:
+            yield chunk
+
+
+class TestPersona(PipelineTestCase):
+    def backdate_last_turn(self, seconds_ago: float) -> None:
+        """把最后一条 conversation 的 ts 回拨到 now - seconds_ago（确定性控制
+        「30 分钟没对话」闸门；append_turn 本身只会写真实当前时间）。"""
+        ts = datetime.fromtimestamp(time.time() - seconds_ago).isoformat(timespec="seconds")
+        conn = sqlite3.connect(self.store.db_path)
+        try:
+            conn.execute(
+                "UPDATE conversation SET ts = ? WHERE id = (SELECT MAX(id) FROM conversation)",
+                (ts,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_reply_receives_persona(self):
+        # HIT 分支：reply 收到的人格拉 == 库里种子文本
+        reply = FakeReply()
+        self.pipeline(laya=FakeLaya(route_result=hit_route()), reply=reply).process("你好")
+        self.assertEqual(len(reply.calls), 1)
+        self.assertEqual(reply.calls[0]["persona"], DEFAULT_PERSONA)
+
+    def test_persona_evolution_skipped_within_30_minutes(self):
+        # 最近一条对话在 29 分钟前 → 不进化（LLM 一次都不调）
+        self.store.append_turn("user", "刚聊过")
+        self.backdate_last_turn(seconds_ago=29 * 60)
+        llm = FakePersonaLLM(chunks=["新人格"])
+        self.pipeline(agent=FakeAgent(), persona_llm=llm).maybe_run_idle(now=time.time())
+        self.assertEqual(llm.prompts, [])
+        self.assertEqual(self.store.get_persona()["text"], DEFAULT_PERSONA)
+        self.assertEqual(self.store.get_persona()["revision"], 0)
+
+    def test_persona_evolution_runs_after_31_minutes(self):
+        # 最近一条对话在 31 分钟前 → 进化，且 organize 照常（互不阻塞）
+        self.store.ensure_path("greeting")
+        self.store.create_memory("greeting", "问好", keywords="你好", reply_text="你好呀")
+        self.store.append_turn("user", "很久以前聊过")
+        self.backdate_last_turn(seconds_ago=31 * 60)
+        llm = FakePersonaLLM(chunks=["改进后的人格"])
+        agent = FakeAgent()
+        self.pipeline(agent=agent, persona_llm=llm).maybe_run_idle(now=time.time())
+        self.assertEqual(len(llm.prompts), 1)
+        self.assertEqual(len(agent.organize_calls), 1)
+        # prompt 里必须带现有人格、记忆摘要和防漂移硬约束
+        prompt = llm.prompts[0]
+        self.assertIn(DEFAULT_PERSONA, prompt)
+        self.assertIn("问好", prompt)
+        self.assertIn("上次回复：你好呀", prompt)
+        self.assertIn("不得改动身份与外形能力", prompt)
+        self.assertIn("不得声称拥有人类身体", prompt)
+
+    def test_persona_evolution_updates_text_and_revision(self):
+        self.store.append_turn("user", "很久以前聊过")
+        self.backdate_last_turn(seconds_ago=31 * 60)
+        llm = FakePersonaLLM(chunks=["改进后的人格"])
+        self.pipeline(agent=FakeAgent(), persona_llm=llm).maybe_run_idle(now=time.time())
+        data = self.store.get_persona()
+        self.assertEqual(data["text"], "改进后的人格")
+        self.assertEqual(data["revision"], 1)
+
+    def test_persona_evolution_daily_cap_rejects_fourth_run(self):
+        # 今天已改进 3 次 → 第 4 次被拒（连 LLM 都不调），文本与版本号都不变
+        self.store.append_turn("user", "很久以前聊过")
+        self.backdate_last_turn(seconds_ago=31 * 60)
+        self.store.set_persona("v1")
+        self.store.set_persona("v2")
+        self.store.set_persona("v3")
+        llm = FakePersonaLLM(chunks=["第 4 版"])
+        self.pipeline(agent=FakeAgent(), persona_llm=llm).maybe_run_idle(now=time.time())
+        self.assertEqual(llm.prompts, [])
+        self.assertEqual(self.store.get_persona()["text"], "v3")
+        self.assertEqual(self.store.get_persona()["revision"], 3)
+
+    def test_persona_evolution_llm_failure_keeps_persona_and_main_path(self):
+        # LLM 抛异常 → 人格保持原样、organize 结果照常返回、主链路继续可用
+        self.store.append_turn("user", "很久以前聊过")
+        self.backdate_last_turn(seconds_ago=31 * 60)
+        llm = FakePersonaLLM(error=RuntimeError("进化 LLM 炸了"))
+        agent = FakeAgent()
+        pipeline = self.pipeline(agent=agent, persona_llm=llm)
+        result = pipeline.maybe_run_idle(now=time.time())  # 不抛
+        self.assertIsNotNone(result)  # organize 的结果原样返回
+        self.assertEqual(len(agent.organize_calls), 1)
+        self.assertEqual(self.store.get_persona()["text"], DEFAULT_PERSONA)
+        self.assertEqual(self.store.get_persona()["revision"], 0)
+        # 主链路照常：后续请求仍然正常出包
+        again = pipeline.process("你好")
+        self.assertEqual(again.package["type"], "reply.package")
+
+    def test_persona_evolution_output_too_long_discarded(self):
+        # 输出超过 persona.max_chars（默认 400）→ 丢弃，保留原文本不写库
+        self.store.append_turn("user", "很久以前聊过")
+        self.backdate_last_turn(seconds_ago=31 * 60)
+        llm = FakePersonaLLM(chunks=["超" * 401])
+        self.pipeline(agent=FakeAgent(), persona_llm=llm).maybe_run_idle(now=time.time())
+        self.assertEqual(self.store.get_persona()["text"], DEFAULT_PERSONA)
+        self.assertEqual(self.store.get_persona()["revision"], 0)
 
 
 if __name__ == "__main__":

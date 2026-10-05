@@ -74,6 +74,12 @@
     "reply_first": false,
     "action_wait_ms": 0
   },
+  "persona": {
+    "_comment": "0043 人格文本：内容存 memory.db 的 persona 表（首次启动自动用代码里的种子文本初始化），回复时作为第一条 system 注入，idle 时按记忆进化（设置面板只读展示）。idle_seconds=距最近一条对话至少这么久才允许进化（默认 30 分钟）；max_revisions_per_day=每天最多改进次数（默认 3）；max_chars=进化输出超过这个字数就丢弃（默认 400）",
+    "idle_seconds": 1800,
+    "max_revisions_per_day": 3,
+    "max_chars": 400
+  },
   "ui": {
     "host": "127.0.0.1",
     "port": 8080,

@@ -172,9 +172,40 @@
   <div id="settings-form"></div>
   <button id="settings-save" type="button">保存设置</button>
   <div id="settings-result"></div>
+  <!-- 0043 人格只读展示：文本由 idle 进化维护，这里不可编辑 -->
+  <div id="persona-panel">
+    <h3>人格（只读，由空闲进化维护）</h3>
+    <textarea id="persona-text" readonly rows="8" style="width:100%"></textarea>
+    <div id="persona-meta">版本 - · 今日改进 - 次</div>
+    <button id="persona-refresh" type="button">刷新人格</button>
+  </div>
 </div>
 
 <div id="error-line" hidden></div>
 <script src="robot.js"></script>
+<script>
+// 0043：人格只读展示（robot.js 不负责这块）。打开设置抽屉或点"刷新人格"时拉取。
+(function () {
+  "use strict";
+  var textEl = document.getElementById("persona-text");
+  var metaEl = document.getElementById("persona-meta");
+  function loadPersona() {
+    fetch("/api/persona")
+      .then(function (resp) { return resp.json(); })
+      .then(function (data) {
+        if (!data || !data.ok) return;
+        var p = data.persona || {};
+        textEl.value = p.text || "";
+        metaEl.textContent = "版本 " + (p.revision ?? "-") +
+          " · 今日改进 " + (p.revisions_today ?? "-") + " 次" +
+          " · 更新于 " + (p.updated_at || "-");
+      })
+      .catch(function () { /* UI 轮询失败不打扰用户 */ });
+  }
+  document.getElementById("persona-refresh").addEventListener("click", loadPersona);
+  document.getElementById("settings-btn").addEventListener("click", loadPersona);
+  loadPersona();
+})();
+</script>
 </body>
 </html>

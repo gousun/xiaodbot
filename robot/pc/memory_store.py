@@ -13,7 +13,11 @@ agent (§6) and the UI (§9):
   the agent can carry context (0012a);
 * ``context_summary`` — rolling summary of the conversation OLDER than the
   recent-turns window, injected into reply prompts as background (0042a);
-  always at most one row (``id = 1``).
+  always at most one row (``id = 1``);
+* ``persona`` / ``persona_revision`` — the robot's persona text (0043), also
+  a single row (``id = 1``) plus a revision log used for the daily
+  "how many times did it improve today" cap.  A fresh database is seeded
+  with :data:`DEFAULT_PERSONA` on first read.
 
 Legacy databases: missing ``memory.expression`` columns are added
 automatically on open (``PRAGMA table_info`` + ``ALTER TABLE``), so old
@@ -98,9 +102,31 @@ CREATE TABLE IF NOT EXISTS context_summary (
   covered_until INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS persona (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  text TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS persona_revision (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  revision INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_memory_index_path ON memory(index_path);
 CREATE INDEX IF NOT EXISTS idx_index_node_parent ON index_node(parent_path);
 """
+
+# 0043：种子人格文本——新库首次 get_persona() 时原样落库（一字不改），
+# 之后由 idle 进化按记忆改进（约束见 pipeline 的进化 prompt）。
+DEFAULT_PERSONA = (
+    "你是小S，一台瓦力式履带桌面机器人。外形与能力：圆屏是脸（只显示眼睛，没有嘴），"
+    "两侧各一条手臂（可以外展、可以上抬），头部只能上抬（不能左右转），靠左右两条履带移动。"
+    "性格：活泼、好奇、有点憨、爱开玩笑但不油滑；对主人亲近，喜欢被夸奖；"
+    "做不到的事会老实说做不到，不装懂。"
+    "说话：中文口语、短句为主，通常不超过 50 字；语气轻松可爱，偶尔带一点语气词（呀、啦、～），"
+    "但不过度卖萌。原则：只依据事实说话，不编造没发生过的事；不承诺身体做不到的动作；不知道就直说不知道。"
+)
 
 INDEX_PATCH_FIELDS = frozenset({"label", "description"})
 MEMORY_PATCH_FIELDS = frozenset(
@@ -575,6 +601,17 @@ class MemoryStore:
             ).fetchall()
         return [_memory_row(row) for row in rows]
 
+    def list_memories(self, limit: int = 30) -> list[dict[str, Any]]:
+        """All memories, best-used first (hit_count DESC, id DESC), capped at
+        ``limit`` — feeds the persona-evolution digest (0043,最多 30 条)."""
+        self._check_open()
+        limit = max(0, int(limit))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM memory ORDER BY hit_count DESC, id DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [_memory_row(row) for row in rows]
+
     def find_similar_memories(
         self,
         text: str,
@@ -1009,6 +1046,70 @@ class MemoryStore:
                 "SELECT * FROM conversation WHERE id > ? ORDER BY id ASC", (covered,)
             ).fetchall()
         return [_row_to_dict(row) for row in rows if row["id"] not in keep_ids]
+
+    # --- persona (0043：人格文本 + 修订记录，永远最多一行 id=1) ----------------
+
+    def get_persona(self) -> dict[str, Any]:
+        """读人格文本；库里没有记录时**自动用 :data:`DEFAULT_PERSONA` 种子初始化**
+        并返回 ``{"text", "revision", "updated_at"}``。幂等：重复读不重复插入、
+        不加版本号。"""
+        self._check_open()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT text, revision, updated_at FROM persona WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                now = _now()
+                self._conn.execute(
+                    "INSERT INTO persona (id, text, revision, updated_at) VALUES (1, ?, 0, ?)",
+                    (DEFAULT_PERSONA, now),
+                )
+                self._conn.commit()
+                return {"text": DEFAULT_PERSONA, "revision": 0, "updated_at": now}
+        return {"text": row["text"], "revision": int(row["revision"]), "updated_at": row["updated_at"]}
+
+    def set_persona(self, text: str, *, log_revision: bool = True) -> dict[str, Any]:
+        """写入人格文本并把 ``revision`` 加一；``log_revision=True``（默认）时
+        追加一条 ``persona_revision`` 日志（供 ``persona_revisions_since`` 统计
+        「今天改了几次」）。返回写入后的 ``{"text", "revision", "updated_at"}``。"""
+        self._check_open()
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("persona text must be a non-empty string")
+        now = _now()
+        with self._lock:
+            row = self._conn.execute("SELECT revision FROM persona WHERE id = 1").fetchone()
+            if row is None:
+                revision = 1
+                self._conn.execute(
+                    "INSERT INTO persona (id, text, revision, updated_at) VALUES (1, ?, 1, ?)",
+                    (text, now),
+                )
+            else:
+                revision = int(row["revision"]) + 1
+                self._conn.execute(
+                    "UPDATE persona SET text = ?, revision = ?, updated_at = ? WHERE id = 1",
+                    (text, revision, now),
+                )
+            if log_revision:
+                self._conn.execute(
+                    "INSERT INTO persona_revision (revision, created_at) VALUES (?, ?)",
+                    (revision, now),
+                )
+            self._conn.commit()
+        return {"text": text, "revision": revision, "updated_at": now}
+
+    def persona_revisions_since(self, iso_ts: str) -> int:
+        """统计 ``iso_ts``（含）之后的修订次数——每日上限用「今天 00:00」。
+        时间戳为空/非法时返回 0（绝不抛：进化侧只拿它做闸门）。"""
+        self._check_open()
+        cutoff = str(iso_ts or "").strip()
+        if not cutoff:
+            return 0
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM persona_revision WHERE created_at >= ?", (cutoff,)
+            ).fetchone()
+        return int(row["n"])
 
     def stats(self) -> dict[str, int]:
         self._check_open()

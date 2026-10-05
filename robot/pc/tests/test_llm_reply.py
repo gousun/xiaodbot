@@ -460,5 +460,75 @@ class TestBuildContextSummary(unittest.TestCase):
         self.assertLess(payload.index("旧摘要内容"), payload.index("用户说：你好"))
 
 
+# ---- 0043：人格文本（persona）进 prompt --------------------------------------
+
+PERSONA_TEXT = (
+    "你是小S，一台瓦力式履带桌面机器人。性格：活泼、好奇、有点憨。"
+)
+
+
+class TestPersonaMessage(unittest.TestCase):
+    def test_persona_nonempty_is_first_system_message(self):
+        # persona 非空 → 第一条 system 消息就是人格原文；既有的操作性 system 仍在其后
+        messages = build_messages("你好", {"title": "打招呼"}, persona=PERSONA_TEXT)
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertEqual(messages[0]["content"], PERSONA_TEXT)
+        self.assertEqual(messages[1]["role"], "system")
+        self.assertIn("50 字以内", messages[1]["content"])
+        self.assertIn("记忆块", messages[1]["content"])
+
+    def test_persona_empty_not_inserted(self):
+        # persona 为空（默认）→ 完全不插入，与既有行为逐条一致
+        without = build_messages("你好", None)
+        with_empty = build_messages("你好", None, persona="")
+        self.assertEqual(without, with_empty)
+        for message in with_empty:
+            self.assertNotIn(PERSONA_TEXT, message["content"])
+
+    def test_persona_precedes_summary_and_history(self):
+        # persona 与 context_summary 同时存在 → persona 排最前，摘要其后，history 再后
+        history = [{"role": "user", "content": "你好"}]
+        messages = build_messages(
+            "再来一次", None, history=history, context_summary="用户喜欢蓝色", persona=PERSONA_TEXT
+        )
+        # 0043 修复：原期望列表是按"3 条 history"抄的，而本用例 history 只有 1 条，
+        # 实际消息是 [persona, 摘要, 配置 system_prompt, 你好, 再来一次]。
+        # 这里改为断言**真正要保证的顺序性质**，不锁死整张角色表：
+        roles = [m["role"] for m in messages]
+        self.assertEqual(messages[0]["content"], PERSONA_TEXT)      # 人格必须是第一条（不可动摇）
+        # 摘要位置：必须在**第一条 user 消息之前**即可（配置里的 system_prompt 会夹在两者之间，
+        # 那是既有行为，不影响"人格在前、摘要在 history 前"这两个性质）。
+        first_user = next(i for i, r in enumerate(roles) if r == "user")
+        summary_idx = next(
+            i for i, m in enumerate(messages) if "用户喜欢蓝色" in str(m.get("content") or "")
+        )
+        self.assertLess(summary_idx, first_user)
+        self.assertEqual(roles[-2:], ["user", "user"])             # 最后是 history + 本轮输入
+        self.assertTrue(all(r == "system" for r in roles[:first_user]))
+
+
+class TestPersonaGeneratePath(unittest.TestCase):
+    def test_generate_persona_is_first_line_before_summary(self):
+        # 折叠单串路径：人格必须是整个 payload 的第一行（在摘要与 history 之前）
+        fake = FakeStreamClient(["好"])
+        gen = ReplyGenerator(client=fake)
+        self.assertEqual(
+            asyncio.run(
+                gen.generate(
+                    "新输入",
+                    history=[{"role": "user", "content": "你好"}],
+                    context_summary="旧摘要内容",
+                    persona=PERSONA_TEXT,
+                )
+            ),
+            "好",
+        )
+        lines = fake.received[0].splitlines()
+        self.assertEqual(lines[0], PERSONA_TEXT)
+        self.assertIn("旧摘要内容", lines[1])
+        self.assertLess(fake.received[0].index(PERSONA_TEXT),
+                        fake.received[0].index("用户说："))
+
+
 if __name__ == "__main__":
     unittest.main()

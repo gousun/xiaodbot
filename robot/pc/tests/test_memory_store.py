@@ -837,5 +837,141 @@ class TestContextSummary(StoreTestCase):
         )
 
 
+# ---- 0043：人格文本（persona）+ 修订记录 --------------------------------------
+
+from datetime import date, datetime, time  # noqa: E402  (仅 persona 跨日用例需要)
+
+from memory_store import DEFAULT_PERSONA  # noqa: E402
+
+
+class TestPersona(StoreTestCase):
+    def revision_rows(self) -> list[tuple[int, str]]:
+        conn = sqlite3.connect(self.db_path)
+        try:
+            rows = conn.execute(
+                "SELECT revision, created_at FROM persona_revision ORDER BY id"
+            ).fetchall()
+        finally:
+            conn.close()
+        return [(int(r), str(c)) for r, c in rows]
+
+    def backdate_revisions(self, created_at: str) -> None:
+        """把全部修订日志回拨到指定时刻（制造"前几天改过"的时间线）。"""
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("UPDATE persona_revision SET created_at = ?", (created_at,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_fresh_db_seeds_default_persona(self):
+        data = self.store.get_persona()
+        self.assertEqual(data["text"], DEFAULT_PERSONA)
+        self.assertEqual(data["revision"], 0)
+        self.assertTrue(data["updated_at"])
+
+    def test_get_persona_is_idempotent(self):
+        first = self.store.get_persona()
+        second = self.store.get_persona()
+        self.assertEqual(first, second)  # 幂等：重复读不加版本、不重建
+        conn = sqlite3.connect(self.db_path)
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM persona").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count, 1)  # 不重复插入：永远只有 id=1 一行
+        self.assertEqual(self.revision_rows(), [])  # 读不产生修订日志
+
+    def test_set_persona_increments_revision_and_logs(self):
+        self.store.get_persona()
+        data = self.store.set_persona("第一版")
+        self.assertEqual(data["revision"], 1)
+        data = self.store.set_persona("第二版")
+        self.assertEqual(data["revision"], 2)
+        reread = self.store.get_persona()
+        self.assertEqual(reread["text"], "第二版")
+        self.assertEqual(reread["revision"], 2)
+        self.assertEqual([revision for revision, _ts in self.revision_rows()], [1, 2])
+
+    def test_set_persona_without_prior_get_starts_at_revision_1(self):
+        # 从没读过也允许直接写：建行即 revision 1 并记日志
+        data = self.store.set_persona("初始")
+        self.assertEqual(data["revision"], 1)
+        self.assertEqual(self.store.get_persona()["text"], "初始")
+        self.assertEqual(len(self.revision_rows()), 1)
+
+    def test_set_persona_requires_nonempty_text(self):
+        with self.assertRaises(ValueError):
+            self.store.set_persona("   ")
+        with self.assertRaises(ValueError):
+            self.store.set_persona(None)
+
+    def test_set_persona_log_revision_false_skips_log(self):
+        self.store.get_persona()
+        data = self.store.set_persona("不记日志的一版", log_revision=False)
+        self.assertEqual(data["revision"], 1)
+        self.assertEqual(self.revision_rows(), [])  # revision 加了，但日志没追加
+
+    def test_persona_revisions_since_counts_correctly(self):
+        self.store.get_persona()
+        self.store.set_persona("v1")
+        self.store.set_persona("v2")
+        # 第 1 次修订回拨到过去某天；第 2 次保持真实当前时间
+        self.backdate_revisions("2026-01-01T08:00:00")
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                "UPDATE persona_revision SET created_at = ? WHERE revision = 2",
+                (datetime.now().isoformat(timespec="seconds"),),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        self.assertEqual(self.store.persona_revisions_since("2026-01-01T00:00:00"), 2)
+        self.assertEqual(self.store.persona_revisions_since("2026-01-01T09:00:00"), 1)
+        self.assertEqual(self.store.persona_revisions_since("2030-01-01T00:00:00"), 0)
+
+    def test_persona_revisions_since_zero_for_older_days(self):
+        # 跨日归零：全部修订都落在过去某天 → 按"今天 00:00"统计为 0
+        self.store.get_persona()
+        self.store.set_persona("v1")
+        self.store.set_persona("v2")
+        self.backdate_revisions("2026-01-01T10:00:00")
+        midnight = datetime.combine(date.today(), time.min).isoformat(timespec="seconds")
+        self.assertEqual(self.store.persona_revisions_since(midnight), 0)
+
+    def test_persona_tables_recreated_for_legacy_db(self):
+        # 老库（没有 persona 两张表）打开时 CREATE TABLE IF NOT EXISTS 必须补齐
+        self.store.close()
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("DROP TABLE IF EXISTS persona")
+            conn.execute("DROP TABLE IF EXISTS persona_revision")
+            conn.commit()
+        finally:
+            conn.close()
+        again = MemoryStore(self.db_path)
+        try:
+            data = again.get_persona()
+            self.assertEqual(data["text"], DEFAULT_PERSONA)
+            self.assertEqual(data["revision"], 0)
+            again.set_persona("新库上的第一版")
+            self.assertEqual(again.persona_revisions_since("2026-01-01T00:00:00"), 1)
+        finally:
+            again.close()
+
+    def test_list_memories_best_used_first_and_limit(self):
+        # 进化摘要的数据源：按 hit_count 降序、id 降序，截断 limit
+        self.store.create_index("a", "a", "")
+        cold = self.store.create_memory("a", "冷门")
+        hot = self.store.create_memory("a", "热门")
+        self.store.touch_memory(hot)
+        self.store.touch_memory(hot)
+        memories = self.store.list_memories(limit=10)
+        self.assertEqual([m["id"] for m in memories], [hot, cold])
+        self.assertEqual([m["title"] for m in memories], ["热门", "冷门"])
+        self.assertEqual([m["id"] for m in self.store.list_memories(limit=1)], [hot])
+
+
 if __name__ == "__main__":
     unittest.main()

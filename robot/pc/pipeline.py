@@ -23,6 +23,7 @@ the in-repo modules, mirroring :mod:`protocol` / :mod:`memory_store`.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -38,6 +39,7 @@ import expression_model
 import protocol
 from agent_brain import AgentBrain, normalize_idle_interval, should_run_idle
 from laya_client import LayaClient, LayaError
+from llm_cloud import CloudLLM
 from llm_reply import ReplyGenerator, judge_same_intent
 from memory_store import MemoryStore
 
@@ -48,6 +50,10 @@ DEFAULT_LAYA_TIMEOUT = 10.0
 DEFAULT_IDLE_INTERVAL_SEC = 600
 # 0040：待处理动作队列上限（超过丢最旧，记日志）
 MAX_PENDING_ACTIONS = 32
+# 0043：人格 idle 进化参数默认值（config 的 persona 段可覆盖）
+PERSONA_IDLE_SECONDS = 1800        # 30 分钟没对话才允许进化
+PERSONA_MAX_REVISIONS_PER_DAY = 3  # 每天最多改进 2~3 次
+PERSONA_MAX_CHARS = 400            # 进化输出超过该长度直接丢弃
 
 
 @dataclass
@@ -112,6 +118,11 @@ def _normalize_config(raw: Mapping[str, Any] | None) -> dict:
     # "语音回复尽量 3s 内"，就让快速路径跳过这次 LLM 调用（确定性匹配仍然保留）。
     # 需要语义层时把它设成 false。
     pipeline_cfg.setdefault("reply_first_skip_semantic_judge", True)
+    # 0043 人格 idle 进化：30 分钟没对话才进化、每天最多 3 次、输出超 400 字丢弃
+    persona = dict(raw.get("persona") or {})
+    persona.setdefault("idle_seconds", PERSONA_IDLE_SECONDS)
+    persona.setdefault("max_revisions_per_day", PERSONA_MAX_REVISIONS_PER_DAY)
+    persona.setdefault("max_chars", PERSONA_MAX_CHARS)
     return {
         "laya": laya,
         "agent": agent,
@@ -119,6 +130,7 @@ def _normalize_config(raw: Mapping[str, Any] | None) -> dict:
         "memory": memory,
         "llm": dict(raw.get("llm") or {}),
         "pipeline": pipeline_cfg,
+        "persona": persona,
     }
 
 
@@ -131,6 +143,59 @@ def _to_iso(value: Any) -> str:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return datetime.now().isoformat(timespec="seconds")
+
+
+def _parse_iso_dt(value: Any) -> datetime | None:
+    """Parse an ISO timestamp string produced by ``_to_iso``/``memory_store``;
+    ``None`` when it is not parseable (never raises)."""
+    try:
+        return datetime.fromisoformat(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _cfg_int(section: Mapping[str, Any], key: str, default: int) -> int:
+    """Read an integer config value; anything unparseable falls back to
+    ``default`` (booleans are not numbers here)."""
+    value = section.get(key, default)
+    if isinstance(value, bool):
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+async def _drain_stream(client: Any, prompt: str) -> str:
+    chunks: list[str] = []
+    async for delta in client.stream_chat(prompt):
+        if delta:
+            chunks.append(delta)
+    return "".join(chunks)
+
+
+def _collect_persona_reply(client: Any, prompt: str) -> str:
+    """Collect the full evolution output from a duck-typed streaming client;
+    ``asyncio.run`` when no loop is running, else a dedicated worker thread
+    (same pattern as :mod:`llm_reply`)."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(_drain_stream(client, prompt))
+    outcome: dict[str, Any] = {}
+
+    def _runner() -> None:
+        try:
+            outcome["value"] = asyncio.run(_drain_stream(client, prompt))
+        except BaseException as exc:  # noqa: BLE001 - re-raised on the caller thread
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=_runner, daemon=True)
+    thread.start()
+    thread.join()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
 
 
 # 0033 (③)：前置分流的一票否决词表——文本命中任一词就不许走便宜直答
@@ -152,6 +217,7 @@ class ProcessingPipeline:
         laya: Any = None,
         reply: Any = None,
         agent: Any = None,
+        persona_llm: Any = None,
         config: Mapping[str, Any] | None = None,
         clock: Callable[[], float] | None = None,
     ) -> None:
@@ -162,6 +228,8 @@ class ProcessingPipeline:
         self._laya = laya
         self._reply = reply
         self._agent = agent
+        # 0043：人格进化用的普通 LLM（thinking 关闭）；None 时按 llm 配置自建
+        self._persona_llm = persona_llm
         self._last_idle_ts: str | None = None
         self._processed = 0
         # 0040 回复优先：后台 agent 补发的待处理动作队列（线程安全；取走即清空）
@@ -190,6 +258,23 @@ class ProcessingPipeline:
             self._agent = AgentBrain(self._store, config=self._raw_config)
         return self._agent
 
+    def _ensure_persona_llm(self) -> Any:
+        """0043：人格进化用的普通 LLM（thinking 关闭——进化在 idle 里跑，不求首字延迟，
+        但也绝不需要思考）；配置走 llm 段，与回复共用 base_url/api_key/model。"""
+        if self._persona_llm is None:
+            llm_cfg = self._config.get("llm") or {}
+            self._persona_llm = CloudLLM(
+                base_url=str(llm_cfg.get("base_url") or ""),
+                api_key=str(llm_cfg.get("api_key") or ""),
+                model=str(llm_cfg.get("model") or ""),
+                temperature=0.5,
+                max_tokens=None,
+                system_prompt="你是桌面机器人的人格维护者，只输出改进后的人格文本本身。",
+                thinking="disabled",
+                timeout=float(llm_cfg.get("timeout") or 60.0),
+            )
+        return self._persona_llm
+
     # --- main entry -----------------------------------------------------------
 
     def process(self, text: str, *, history: list[dict] | None = None, force_agent: bool = False) -> ProcessResult:
@@ -217,6 +302,8 @@ class ProcessingPipeline:
         history_for_agent: list[dict] | None = None
         # 0042a：更早对话的滚动摘要（空串 = 无摘要），本轮流一次读出，reply 分支共用
         context_summary = self._ensure_context_summary()
+        # 0043：人格文本同样本轮流一次读出（异常→空串），全部 reply 调用共用
+        persona_text = self._ensure_persona()
 
         # 0037：确定性匹配优先（第 1 层）；0039：未命中走三层召回的第 2/3 层
         #（Laya 初筛召回 → LLM 精排）。force_agent、开关关闭、need_agent 记忆时跳过。
@@ -257,7 +344,8 @@ class ProcessingPipeline:
             route_reason = recall_reason
             history_arg = history if history is not None else self._recent_history(user_turn_id)
             reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
-                text, memory=memory, history=history_arg, context_summary=context_summary
+                text, memory=memory, history=history_arg, context_summary=context_summary,
+                persona=persona_text,
             )
             action = memory.get("action")
             expression = memory.get("expression")
@@ -272,7 +360,8 @@ class ProcessingPipeline:
             policy = str(self._config["laya"].get("unavailable_policy") or "agent")
             if policy == "reply":
                 reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
-                    text, memory=None, history=history, context_summary=context_summary
+                    text, memory=None, history=history, context_summary=context_summary,
+                    persona=persona_text,
                 )
             else:
                 used_agent = True
@@ -300,7 +389,8 @@ class ProcessingPipeline:
                 outcome = "hit"
                 history_arg = history if history is not None else self._recent_history(user_turn_id)
                 reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
-                    text, memory=memory, history=history_arg, context_summary=context_summary
+                    text, memory=memory, history=history_arg, context_summary=context_summary,
+                    persona=persona_text,
                 )
                 action = (memory or {}).get("action")
                 expression = (memory or {}).get("expression")
@@ -324,7 +414,8 @@ class ProcessingPipeline:
                 used_agent = False
                 history_arg = history if history is not None else self._recent_history(user_turn_id)
                 reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
-                    text, memory=None, history=history_arg, context_summary=context_summary
+                    text, memory=None, history=history_arg, context_summary=context_summary,
+                    persona=persona_text,
                 )
             elif self._config["pipeline"].get("reply_first", False):
                 # 0040 回复优先：先同步秒回（唯一阻塞调用，目标 ≤3s），agent 转后台
@@ -332,7 +423,8 @@ class ProcessingPipeline:
                 history_arg = history if history is not None else self._recent_history(user_turn_id)
                 history_for_agent = history_arg
                 reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
-                    text, memory=None, history=history_arg, context_summary=context_summary
+                    text, memory=None, history=history_arg, context_summary=context_summary,
+                    persona=persona_text,
                 )
                 route_reason = "miss_reply_first"
                 used_agent = False
@@ -605,10 +697,21 @@ class ProcessingPipeline:
         summary = data.get("summary") if isinstance(data, dict) else None
         return summary if isinstance(summary, str) else ""
 
+    def _ensure_persona(self) -> str:
+        """0043：读人格文本给 reply 注入；异常一律返回 ""（绝不抛）。"""
+        try:
+            data = self._store.get_persona()
+        except Exception:  # noqa: BLE001
+            log.exception("failed to read persona")
+            return ""
+        text = data.get("text") if isinstance(data, dict) else None
+        return text if isinstance(text, str) else ""
+
     # --- idle organizing ----------------------------------------------------------
 
     def maybe_run_idle(self, now: Any = None) -> dict | None:
-        """§6 空闲整理：到点（agent.idle_interval_sec，最短 60、默认 600，0021 统一夹取）才调 organize。"""
+        """§6 空闲整理：到点（agent.idle_interval_sec，最短 60、默认 600，0021 统一夹取）才调 organize。
+        0043：organize 之后顺带尝试人格 idle 进化（各自独立、互不阻塞、异常互不影响）。"""
         if now is None:
             now = self._clock()
         now_iso = _to_iso(now)
@@ -617,7 +720,114 @@ class ProcessingPipeline:
             return None
         result = self._ensure_agent().organize("idle")
         self._last_idle_ts = now_iso
+        # 0043 人格进化：独立 try/except——进化失败绝不影响 organize 的结果与返回值
+        try:
+            self._maybe_evolve_persona(now_iso)
+        except Exception:  # noqa: BLE001 - 进化是锦上添花，任何失败都保持原样
+            log.exception("persona evolution failed (persona kept unchanged)")
         return result
+
+    def _maybe_evolve_persona(self, now_iso: str) -> dict | None:
+        """0043：idle 人格进化。任一闸门不过/任一步失败 → 返回 None 且**保持原文**：
+
+        1. 距最近一条对话 < ``persona.idle_seconds``（默认 1800s = 30 分钟）→ 跳过；
+        2. 今天（本地时区 00:00 起）的修订次数 ≥ ``persona.max_revisions_per_day``
+           （默认 3）→ 跳过；
+        3. 用普通 LLM（thinking 关闭）按「现有人格 + 记忆摘要 + 硬约束」改进一次；
+        4. 输出为空、与原文相同或超过 ``persona.max_chars``（默认 400）→ 丢弃不写库。
+
+        绝不抛：organize 与主链路不受任何影响。"""
+        cfg = self._config.get("persona") or {}
+        idle_seconds = max(0, _cfg_int(cfg, "idle_seconds", PERSONA_IDLE_SECONDS))
+        max_per_day = max(0, _cfg_int(cfg, "max_revisions_per_day", PERSONA_MAX_REVISIONS_PER_DAY))
+        max_chars = max(0, _cfg_int(cfg, "max_chars", PERSONA_MAX_CHARS))
+        now_dt = _parse_iso_dt(now_iso) or datetime.now()
+
+        # 闸门 1：必须 30 分钟没对话（任何一条 user/assistant 轮都算"对话"）
+        try:
+            last_turns = self._store.recent_turns(limit=1)
+        except Exception:  # noqa: BLE001 - 读不到对话记录就当没有
+            last_turns = []
+        if last_turns:
+            last_dt = _parse_iso_dt(str(last_turns[0].get("ts") or ""))
+            if last_dt is not None and (now_dt - last_dt).total_seconds() < idle_seconds:
+                return None
+
+        # 闸门 2：每日修订上限（persona_revision 日志计数）
+        midnight = datetime.combine(now_dt.date(), datetime.min.time()).isoformat(timespec="seconds")
+        try:
+            revisions_today = self._store.persona_revisions_since(midnight)
+        except Exception:  # noqa: BLE001
+            revisions_today = 0
+        if revisions_today >= max_per_day:
+            return None
+
+        # 组 prompt：现有人格 + 记忆摘要 + 硬约束
+        try:
+            current = self._store.get_persona()
+        except Exception:  # noqa: BLE001
+            log.exception("failed to read persona for evolution")
+            return None
+        old_text = str(current.get("text") or "")
+        if not old_text.strip():
+            return None
+        prompt = self._build_persona_evolve_prompt(old_text)
+
+        try:
+            new_text = _collect_persona_reply(self._ensure_persona_llm(), prompt)
+        except Exception as exc:  # noqa: BLE001 - 超时/网络异常 → 保持原样
+            log.warning("persona evolution LLM failed, keeping old persona: %s", exc)
+            return None
+        new_text = str(new_text or "").strip()
+        # 长度上限：超长（或为空）→ 丢弃本次改进，保留原文本不写库
+        if not new_text or len(new_text) > max_chars:
+            log.info(
+                "persona evolution discarded (empty=%s, len=%d, max_chars=%d)",
+                not new_text, len(new_text), max_chars,
+            )
+            return None
+        if new_text == old_text:
+            return None  # 没变化就不浪费当日修订额度
+
+        written = self._store.set_persona(new_text)
+        log.info("persona evolved to revision %s", written.get("revision"))
+        return written
+
+    def _build_persona_evolve_prompt(self, old_text: str) -> str:
+        """0043：进化 prompt = 现有人格 + 记忆摘要（title/keywords/reply_text 前 40 字，
+        最多 30 条）+ 防漂移硬约束。纯拼串，不调模型。"""
+        try:
+            memories = self._store.list_memories(limit=30)
+        except Exception:  # noqa: BLE001 - 摘要拿不到就空着，进化照做
+            memories = []
+        digest_lines: list[str] = []
+        for position, item in enumerate(memories, start=1):
+            if not isinstance(item, Mapping):
+                continue
+            parts = [f"{position}. 标题：{str(item.get('title') or '').strip() or '（无）'}"]
+            keywords = str(item.get("keywords") or "").strip()
+            if keywords:
+                parts.append(f"关键词：{keywords}")
+            reply = str(item.get("reply_text") or "").strip()[:40]
+            if reply:
+                parts.append(f"上次回复：{reply}")
+            digest_lines.append(" | ".join(parts))
+        digest = "\n".join(digest_lines) if digest_lines else "（还没有记忆）"
+        return (
+            "下面是桌面机器人的当前人格文本，以及最近用得最多的记忆摘要。"
+            "请结合记忆对人格做一次小幅改进（比如融入用户已经表现出的兴趣、口头禅、"
+            "或把说话风格磨得更自然），保持原意：\n\n"
+            f"{old_text}\n\n"
+            "记忆摘要（最多 30 条，越靠前越常用）：\n"
+            f"{digest}\n\n"
+            "硬约束（必须全部遵守）：\n"
+            "1. 不得改动身份与外形能力：瓦力式履带桌面机器人；圆屏是脸、只显示眼睛没有嘴；"
+            "两侧各一条手臂、可以外展和上抬；头部只能上抬、不能左右转；靠左右两条履带移动。\n"
+            "2. 不得声称拥有人类身体、联网能力或看摄像头的能力。\n"
+            "3. 不得编造用户没说过的事，只依据事实说话。\n"
+            "4. 保持中文口语、短句为主（通常不超过 50 字），轻松可爱但不过度卖萌。\n"
+            "5. 输出只给人格文本本身：不要解释、不要 Markdown、不要加引号。"
+        )
 
     def _memorize_action(self, *, reply_text: str, action: Any, expression: Any,
                          memory_id: int | None, route_path: str | None,
