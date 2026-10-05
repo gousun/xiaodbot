@@ -213,7 +213,6 @@ class TestMemories(StoreTestCase):
         self.assertEqual(mem["need_agent"], 1)
         self.assertEqual(mem["notes"], "用户喜欢被叫名字")
         self.assertIsNone(mem["action"])
-        self.assertIsNone(mem["satisfaction"])
         self.assertEqual(mem["hit_count"], 0)
         self.assertTrue(mem["created_at"] and mem["updated_at"])
 
@@ -295,15 +294,6 @@ class TestMemories(StoreTestCase):
         self.assertEqual(self.store.get_memory(mid)["hit_count"], 2)
         with self.assertRaises(ValueError):
             self.store.touch_memory(999)
-
-    def test_set_satisfaction_values(self):
-        mid = self.store.create_memory("greeting/hello", "t")
-        self.store.set_satisfaction(mid, True)
-        self.assertEqual(self.store.get_memory(mid)["satisfaction"], 1)
-        self.store.set_satisfaction(mid, False)
-        self.assertEqual(self.store.get_memory(mid)["satisfaction"], 0)
-        with self.assertRaises(ValueError):
-            self.store.set_satisfaction(mid, "yes")
 
     def test_delete_memory_then_missing_raises(self):
         mid = self.store.create_memory("greeting/hello", "t")
@@ -491,7 +481,6 @@ class TestExpressionColumn(StoreTestCase):
               need_agent INTEGER NOT NULL DEFAULT 0,
               notes TEXT NOT NULL DEFAULT '',
               hit_count INTEGER NOT NULL DEFAULT 0,
-              satisfaction INTEGER,
               created_at TEXT NOT NULL, updated_at TEXT NOT NULL
             );
             """)
@@ -502,8 +491,8 @@ class TestExpressionColumn(StoreTestCase):
             )
             conn.execute(
                 "INSERT INTO memory (index_path, title, keywords, reply_text, action_json,"
-                " need_agent, notes, hit_count, satisfaction, created_at, updated_at)"
-                " VALUES ('g', '老记忆', '', '', NULL, 0, '', 0, NULL,"
+                " need_agent, notes, hit_count, created_at, updated_at)"
+                " VALUES ('g', '老记忆', '', '', NULL, 0, '', 0,"
                 " '2020-01-01T00:00:00', '2020-01-01T00:00:00')"
             )
             conn.commit()

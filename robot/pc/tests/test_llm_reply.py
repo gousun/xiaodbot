@@ -64,7 +64,6 @@ class TestBuildMemoryContext(unittest.TestCase):
             "reply_text": "你好呀，我是小 S",
             "notes": "用户喜欢被叫“小 S”",
             "action": {"name": "wave", "label": "挥手打招呼"},
-            "satisfaction": 1,
         }
         self.assertEqual(
             build_memory_context(memory),
@@ -72,8 +71,7 @@ class TestBuildMemoryContext(unittest.TestCase):
             "关键词：你好, 嗨\n"
             "上次回复：你好呀，我是小 S\n"
             "备注：用户喜欢被叫“小 S”\n"
-            "动作：wave（挥手打招呼）\n"
-            "满意度：满意",
+            "动作：wave（挥手打招呼）",
         )
 
     def test_missing_fields_are_skipped(self):
@@ -96,12 +94,6 @@ class TestBuildMemoryContext(unittest.TestCase):
             "动作：挥手",
         )
         self.assertNotIn("动作", build_memory_context({"title": "t", "action": {}}))
-
-    def test_satisfaction_variants(self):
-        self.assertNotIn("满意度", build_memory_context({"title": "t", "satisfaction": None}))
-        self.assertIn("满意度：不满意", build_memory_context({"title": "t", "satisfaction": 0}))
-        self.assertIn("满意度：满意", build_memory_context({"title": "t", "satisfaction": True}))
-        self.assertNotIn("满意度", build_memory_context({"title": "t", "satisfaction": "奇怪"}))
 
     def test_keywords_accept_list_and_filter_empties(self):
         context = build_memory_context({"title": "t", "keywords": ["你好", "", 2, "嗨"]})

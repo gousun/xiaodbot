@@ -592,53 +592,6 @@ class ProcessingPipeline:
         ]
         return mapped[-turns_n:] if mapped else None
 
-    # --- satisfaction / regeneration ------------------------------------------------
-
-    def record_satisfaction(self, memory_id: Any, ok: Any, *, feedback: str = "", user_text: str = "") -> dict:
-        """§6 满意度：ok=True 记满意；ok=False 调 agent.regenerate 拿新动作并回写。
-        不存在/非法 id 返回 ``{"error": ...}``，不抛。"""
-        try:
-            mid = int(memory_id)
-        except (TypeError, ValueError):
-            return {"error": "memory_id must be an integer"}
-        memory = self._store.get_memory(mid)
-        if memory is None:
-            return {"error": f"memory does not exist: id={mid}"}
-        try:
-            self._store.set_satisfaction(mid, bool(ok))
-        except ValueError as exc:
-            return {"error": str(exc)}
-        if ok:
-            return {"ok": True, "regenerated": False, "memory_id": mid}
-        try:
-            agent_result = self._ensure_agent().regenerate(
-                user_text or _clean_str(memory.get("title")),
-                memory.get("action"),
-                feedback,
-                previous_expression=memory.get("expression"),
-            )
-        except TypeError:
-            # 兼容不支持 previous_expression 的旧 agent 实现/测试桩
-            agent_result = self._ensure_agent().regenerate(
-                user_text or _clean_str(memory.get("title")),
-                memory.get("action"),
-                feedback,
-            )
-        new_action = agent_result.get("action") if isinstance(agent_result, dict) else None
-        result: dict[str, Any] = {"ok": True, "regenerated": True, "memory_id": mid}
-        if isinstance(new_action, dict):
-            errors = action_model.validate_action(new_action)
-            if errors:
-                result["warning"] = f"agent action invalid, not saved: {errors}"
-            else:
-                try:
-                    self._store.update_memory(mid, action=new_action)
-                    result["action"] = new_action
-                except ValueError as exc:
-                    result["warning"] = f"action not saved: {exc}"
-        result["reply_text"] = _clean_str(agent_result.get("reply_text")) if isinstance(agent_result, dict) else ""
-        return result
-
     # --- idle organizing ----------------------------------------------------------
 
     def maybe_run_idle(self, now: Any = None) -> dict | None:

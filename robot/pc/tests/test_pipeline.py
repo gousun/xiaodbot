@@ -43,7 +43,6 @@ def make_memory(mid: int = 42, need_agent: int = 0, action: dict | None = None) 
         "need_agent": need_agent,
         "notes": "",
         "hit_count": 0,
-        "satisfaction": None,
         "created_at": "2026-01-01T00:00:00",
         "updated_at": "2026-01-01T00:00:00",
     }
@@ -121,17 +120,10 @@ class FakeAgent:
         # result=None 显式表示"agent 返回 None"（测缺字段容错）；不传用默认结果。
         self.result = dict(AGENT_RESULT) if result is _DEFAULT else result
         self.miss_calls: list[dict] = []
-        self.regenerate_calls: list[dict] = []
         self.organize_calls: list[dict] = []
 
     def handle_miss(self, user_text, *, history=None):
         self.miss_calls.append({"user_text": user_text, "history": history})
-        return self.result
-
-    def regenerate(self, user_text, previous_action, feedback="", *, history=None):
-        self.regenerate_calls.append(
-            {"user_text": user_text, "previous_action": previous_action, "feedback": feedback}
-        )
         return self.result
 
     def organize(self, trigger: str = "idle"):
@@ -345,36 +337,11 @@ class TestPackageAndLog(PipelineTestCase):
         self.assertEqual(result.package["ts"], 1002.5)
 
 
-class TestSatisfactionAndIdle(PipelineTestCase):
+class TestIdle(PipelineTestCase):
     def seed_memory(self, action: dict | None = None) -> int:
         self.store.create_index("greeting", "greeting", "问候类")  # 父节点必须先建，否则 create_index 正确地抛 ValueError
         self.store.create_index("greeting/hello", "hello", "说你好")
         return self.store.create_memory("greeting/hello", "问好", reply_text="你好呀", action=action)
-
-    def test_record_satisfaction_ok_does_not_regenerate(self):
-        agent = FakeAgent()
-        mid = self.seed_memory()
-        result = self.pipeline(agent=agent).record_satisfaction(mid, True)
-        self.assertEqual(result, {"ok": True, "regenerated": False, "memory_id": mid})
-        self.assertEqual(agent.regenerate_calls, [])
-        self.assertEqual(self.store.get_memory(mid)["satisfaction"], 1)
-
-    def test_record_satisfaction_bad_regenerates_and_saves_action(self):
-        agent = FakeAgent(result={"reply_text": "换一个", "action": wave_spec(), "memory_id": None,
-                                  "index_path": None, "summary": "重生成"})
-        mid = self.seed_memory()
-        result = self.pipeline(agent=agent).record_satisfaction(mid, False, feedback="太僵硬", user_text="挥手")
-        self.assertTrue(result["regenerated"])
-        self.assertEqual(result["action"], wave_spec())
-        self.assertEqual(self.store.get_memory(mid)["action"], wave_spec())
-        self.assertEqual(agent.regenerate_calls[0]["feedback"], "太僵硬")
-
-    def test_record_satisfaction_unknown_memory_returns_error(self):
-        agent = FakeAgent()
-        result = self.pipeline(agent=agent).record_satisfaction(999, True)
-        self.assertIn("error", result)
-        self.assertIn("error", self.pipeline(agent=agent).record_satisfaction("abc", True))
-        self.assertEqual(agent.regenerate_calls, [])
 
     def test_maybe_run_idle_interval_boundaries(self):
         agent = FakeAgent()

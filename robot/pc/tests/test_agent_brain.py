@@ -333,23 +333,6 @@ class TestEntryPoints(AgentTestCase):
         self.assertEqual(result["summary"], "改名 1 条、补 1 条描述")
         self.assertEqual(self.store.recent_agent_jobs()[0]["trigger"], "manual")
 
-    def test_regenerate_prompt_contains_previous_action_and_feedback(self):
-        previous_action = {
-            "name": "wave",
-            "duration_ms": 800,
-            "keyframes": [{"t": 0, "joints": {"head_lift": 90}}],
-        }
-        brain, fake = self.brain(
-            script=[assistant("换成点头啦", [tool_call("c1", "finish", summary="换成点头")])]
-        )
-        result = brain.regenerate("还是挥手吧", previous_action, feedback="动作太僵硬")
-        user_content = fake.calls[-1][1]["content"]  # system 之后第一条 user
-        self.assertIn('"name": "wave"', user_content)
-        self.assertIn("动作太僵硬", user_content)
-        self.assertIn("不一样", user_content)
-        self.assertEqual(result["reply_text"], "换成点头啦")
-        self.assertEqual(result["summary"], "换成点头")
-
 
 class TestJobs(AgentTestCase):
     def test_agent_job_written_on_success(self):
@@ -408,14 +391,6 @@ class TestShouldRunIdle(unittest.TestCase):
 
 
 # ---- 0012b：表情接进 agent（create/update_memory expression + build_expression） ----
-
-def happy_expression() -> dict:
-    return {
-        "name": "happy", "label": "开心",
-        "eyes": {"openness": 0.65, "width": 1.0, "squint": 0.35, "shape": "arc_up"},
-        "mouth": {"curve": 0.9, "open": 0.2}, "color": "#7CE0FF", "ttl_ms": 2500,
-    }
-
 
 class TestExpressionTools(AgentTestCase):
     def test_create_memory_with_expression_name(self):
@@ -488,17 +463,6 @@ class TestExpressionTools(AgentTestCase):
         brain, _ = self.brain(script=[assistant("好", [tool_call("c1", "finish", summary="ok")])])
         result = brain.run("你好")
         self.assertIsNone(result["expression"])
-
-    def test_regenerate_prompt_contains_previous_expression(self):
-        brain, fake = self.brain(
-            script=[assistant("换成新的", [tool_call("c1", "finish", summary="换了")])]
-        )
-        brain.regenerate("还是挥手吧", {"name": "wave"}, feedback="太僵",
-                         previous_expression=happy_expression())
-        user_content = fake.calls[-1][1]["content"]
-        self.assertIn("上次表情", user_content)
-        self.assertIn('"name": "happy"', user_content)
-        self.assertIn("build_expression", user_content)
 
 
 # ---- 0018：空闲整理索引路径 bug + finish reply_text/summary 回归 ----
@@ -612,15 +576,6 @@ class TestFinishReplyContract(AgentTestCase):
         finish = next(t for t in AGENT_TOOLS if t["function"]["name"] == "finish")
         self.assertIn("reply_text", finish["function"]["parameters"]["required"])
         self.assertNotIn("summary", finish["function"]["parameters"]["required"])
-
-    def test_regenerate_reply_comes_from_reply_text(self):
-        brain, _ = self.brain(
-            script=[assistant(None, [tool_call("c1", "finish", reply_text="换成点头啦，再看一次～",
-                                               summary="用 build_action 重新生成了点头动作")])]
-        )
-        result = brain.regenerate("还是挥手吧", {"name": "wave"}, feedback="太僵硬")
-        self.assertEqual(result["reply_text"], "换成点头啦，再看一次～")
-        self.assertNotEqual(result["reply_text"], result["summary"])
 
 
 # ---- 0020：动作规则写死（R2）+ memory_created 显式回传（R1） ----

@@ -71,16 +71,6 @@ def _action_line(action: Any) -> str:
     return ""
 
 
-def _satisfaction_line(value: Any) -> str:
-    if value is None:
-        return ""
-    if value is True or value == 1:
-        return "满意度：满意"
-    if value is False or value == 0:
-        return "满意度：不满意"
-    return ""
-
-
 def build_memory_context(memory: Mapping[str, Any]) -> str:
     """Format ONE memory dict into the compact context block for the prompt.
 
@@ -102,9 +92,6 @@ def build_memory_context(memory: Mapping[str, Any]) -> str:
     action_line = _action_line(memory.get("action"))
     if action_line:
         lines.append(action_line)
-    satisfaction_line = _satisfaction_line(memory.get("satisfaction"))
-    if satisfaction_line:
-        lines.append(satisfaction_line)
     return "\n".join(lines)
 
 

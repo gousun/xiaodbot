@@ -54,7 +54,6 @@ class FakePipeline:
         self.error = error
         self.idle_result = idle_result
         self.process_calls: list[dict] = []
-        self.satisfaction_calls: list[dict] = []
         self.idle_calls: list[dict] = []
 
     def process(self, text, *, history=None, force_agent=False):
@@ -62,12 +61,6 @@ class FakePipeline:
         if self.error is not None:
             raise self.error
         return SAMPLE_RESULT
-
-    def record_satisfaction(self, memory_id, ok, *, feedback="", user_text=""):
-        self.satisfaction_calls.append(
-            {"memory_id": memory_id, "ok": ok, "feedback": feedback, "user_text": user_text}
-        )
-        return {"ok": True, "regenerated": not ok, "memory_id": int(memory_id)}
 
     def maybe_run_idle(self, now=None):
         self.idle_calls.append({"now": now})
@@ -176,25 +169,6 @@ class TestApiEndpoints(RouterTestCase):
         self.assertFalse(payload["ok"])
         self.assertIn("error", payload)
         self.assertNotIn("Traceback", json.dumps(payload, ensure_ascii=False))
-
-    def test_api_satisfaction_passthrough(self):
-        status, payload = self.handle(
-            "POST", "/api/satisfaction",
-            body=body_bytes({"memory_id": 5, "ok": False, "feedback": "太僵硬"}),
-        )
-        self.assertEqual(status, 200)
-        self.assertTrue(payload["ok"])
-        self.assertTrue(payload["regenerated"])
-        call = self.pipeline.satisfaction_calls[0]
-        self.assertEqual(call["memory_id"], 5)
-        self.assertFalse(call["ok"])
-        self.assertEqual(call["feedback"], "太僵硬")
-
-    def test_api_satisfaction_requires_ok_and_memory_id(self):
-        status, _ = self.handle("POST", "/api/satisfaction", body=body_bytes({"memory_id": 5}))
-        self.assertEqual(status, 400)
-        status, _ = self.handle("POST", "/api/satisfaction", body=body_bytes({"ok": True}))
-        self.assertEqual(status, 400)
 
     def test_api_memory_tree(self):
         self.seed_memory()

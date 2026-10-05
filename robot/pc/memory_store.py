@@ -67,7 +67,6 @@ CREATE TABLE IF NOT EXISTS memory (
   need_agent INTEGER NOT NULL DEFAULT 0,
   notes TEXT NOT NULL DEFAULT '',
   hit_count INTEGER NOT NULL DEFAULT 0,
-  satisfaction INTEGER,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS hit_log (
@@ -96,7 +95,7 @@ CREATE INDEX IF NOT EXISTS idx_index_node_parent ON index_node(parent_path);
 
 INDEX_PATCH_FIELDS = frozenset({"label", "description"})
 MEMORY_PATCH_FIELDS = frozenset(
-    {"title", "keywords", "reply_text", "action", "expression", "need_agent", "notes", "satisfaction"}
+    {"title", "keywords", "reply_text", "action", "expression", "need_agent", "notes"}
 )
 AGENT_JOB_FINISHED = frozenset({"done", "failed"})
 CONVERSATION_ROLES = frozenset({"user", "assistant"})
@@ -506,8 +505,8 @@ class MemoryStore:
             now = _now()
             cur = self._conn.execute(
                 "INSERT INTO memory (index_path, title, keywords, reply_text, action_json,"
-                " expression, need_agent, notes, hit_count, satisfaction, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)",
+                " expression, need_agent, notes, hit_count, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
                 (
                     node_path,
                     title,
@@ -665,7 +664,7 @@ class MemoryStore:
 
         合并语义：``hit_count`` 求和；``keywords`` 并集（逗号分隔、去重、保持
         首见顺序）；keep 的 ``reply_text`` / ``notes`` / ``action`` / ``expression``
-        为空时用被合并条目里**第一个非空值**补上；``satisfaction`` 取第一个非空值；
+        为空时用被合并条目里**第一个非空值**补上；
         ``hit_log`` 里指向被合并 id 的记录改指向 keep。非法输入（id 不存在、
         keep_id 出现在 merge_ids 里、类型不对）抛 ``ValueError``。
         返回 ``{"kept", "merged", "hit_count", "keywords"}``。"""
@@ -726,11 +725,6 @@ class MemoryStore:
                     if row["expression"] is not None:
                         patch["expression"] = row["expression"]
                         break
-            if keep_row["satisfaction"] is None:
-                for row in merged_rows:
-                    if row["satisfaction"] is not None:
-                        patch["satisfaction"] = row["satisfaction"]
-                        break
 
             assignments = ", ".join(f"{col} = ?" for col in patch)
             self._conn.execute(
@@ -754,7 +748,7 @@ class MemoryStore:
 
     def update_memory(self, mid: int, **patch: Any) -> dict[str, Any]:
         """Update allowed fields (title/keywords/reply_text/action/expression/
-        need_agent/notes/satisfaction).  ``action=None``/``expression=None``
+        need_agent/notes).  ``action=None``/``expression=None``
         clear the respective column."""
         self._check_open()
         if not patch:
@@ -769,8 +763,6 @@ class MemoryStore:
                 raise ValueError(f"{field} must be a string (columns are NOT NULL)")
         if "need_agent" in patch:
             patch["need_agent"] = int(bool(patch["need_agent"]))
-        if "satisfaction" in patch:
-            patch["satisfaction"] = _satisfaction_value(patch["satisfaction"])
         action_json: str | None
         if "action" in patch:
             action = patch["action"]
@@ -827,20 +819,6 @@ class MemoryStore:
             self._conn.commit()
             row = self._conn.execute("SELECT hit_count FROM memory WHERE id = ?", (mid,)).fetchone()
         return int(row["hit_count"])
-
-    def set_satisfaction(self, mid: int, ok: bool) -> None:
-        """Record user satisfaction: 1 = satisfied, 0 = not."""
-        self._check_open()
-        if not isinstance(ok, bool):
-            raise ValueError("ok must be a bool")
-        with self._lock:
-            cur = self._conn.execute(
-                "UPDATE memory SET satisfaction = ?, updated_at = ? WHERE id = ?",
-                (1 if ok else 0, _now(), mid),
-            )
-            self._conn.commit()
-        if cur.rowcount == 0:
-            raise ValueError(f"memory does not exist: id={mid}")
 
     # --- hit log & agent jobs ---------------------------------------------
 
@@ -995,13 +973,3 @@ def _memory_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
         data["action"] = _load_action(data.pop("action_json"))
         data["expression"] = _load_expression(data.pop("expression", None))
     return data
-
-
-def _satisfaction_value(value: Any) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return 1 if value else 0
-    if value in (0, 1):
-        return int(value)
-    raise ValueError("satisfaction must be a bool, 0/1 or None")

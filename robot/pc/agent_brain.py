@@ -1,8 +1,8 @@
 """Decision agent: thinking-ON tool-calling loop over the memory store
 (ROBOT-PROCESSING-STAGE §6).
 
-Trigger points: MISS (create index/memory/action), idle & manual organizing,
-and regeneration after a rejected action.  Every run writes an ``agent_job``
+Trigger points: MISS (create index/memory/action), idle & manual organizing.
+Every run writes an ``agent_job``
 row (``failed`` on exceptions too) via :class:`memory_store.MemoryStore`.
 
 Two pieces:
@@ -72,7 +72,6 @@ TRIGGER_INSTRUCTIONS: dict[str, str] = {
     "miss": "用户刚才的话没有命中任何记忆。请判断是否值得建新记忆：值得就先用 find_similar_memories 查重——已有相似度 ≥ 0.75 的记忆就 update_memory 更新它（补 keywords/notes/更好的 reply_text），不要新建；没有相似记忆才建记忆：**优先用 remember 一步完成建索引+写记忆**（不要拆成 create_index_node+create_memory 两步），需要单独建索引用 create_index_node；建索引节点时必须同时给出 description（空描述会让路由失败），且 description 要写明区别——与已有兄弟节点语义接近时，必须写清什么时候选它、不选谁；description 里还要给出 2~4 个用户可能说的例子（如：用户说 往前走 / 前进 / 再走一次 时选这个）。" + KEYWORDS_GUIDE + "收尾**必须**调用 finish：reply_text 写「你要直接对用户说的那句话」（口语、50 字以内、不要提记忆/索引/工具这些内部词），summary 写你做了什么改动。",
     "idle": "现在是空闲整理时间。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述（description 不能留空，新建索引节点也必须同时给 description，否则路由会失败）、给缺 keywords 的记忆补关键词——" + KEYWORDS_GUIDE + "删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
     "manual": "用户手动触发了整理。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述（description 不能留空，新建索引节点也必须同时给 description，否则路由会失败）、给缺 keywords 的记忆补关键词——" + KEYWORDS_GUIDE + "删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
-    "regenerate": "上一次生成的动作被用户拒绝了。请用 build_action 生成一个与上次明显不同的动作，用 build_expression 换一个相配的表情，并给出新的简短回复。",
 }
 
 
@@ -313,7 +312,7 @@ AGENT_TOOLS: list[dict] = [
     ),
     _tool(
         "update_memory",
-        "更新记忆字段（title/keywords/reply_text/action/expression/need_agent/notes/satisfaction）",
+        "更新记忆字段（title/keywords/reply_text/action/expression/need_agent/notes）",
         {
             "memory_id": {"type": "integer"},
             "title": {"type": "string"},
@@ -590,17 +589,6 @@ class AgentBrain:
     def organize(self, trigger: str = "idle") -> dict:
         return self.run("", trigger=trigger)
 
-    def regenerate(self, user_text: str, previous_action: Any, feedback: str = "", *,
-                   history: Sequence[Mapping[str, str]] | None = None,
-                   previous_expression: Any = None) -> dict:
-        return self.run(
-            user_text,
-            trigger="regenerate",
-            context={"previous_action": previous_action, "feedback": feedback,
-                     "previous_expression": previous_expression},
-            history=history,
-        )
-
     # --- loop ----------------------------------------------------------------
 
     def _system_prompt(self, trigger: str) -> str:
@@ -608,24 +596,6 @@ class AgentBrain:
 
     def _build_user_content(self, user_text: str, trigger: str, context: Mapping[str, Any] | None) -> str:
         context = context or {}
-        if trigger == "regenerate":
-            previous = context.get("previous_action")
-            feedback = context.get("feedback") or ""
-            previous_expression = context.get("previous_expression")
-            action_json = json.dumps(previous, ensure_ascii=False) if previous is not None else "（无）"
-            expression_json = (
-                json.dumps(previous_expression, ensure_ascii=False)
-                if previous_expression is not None else "（无）"
-            )
-            return (
-                "上次生成的动作被用户拒绝了。\n"
-                f"上次动作 JSON：{action_json}\n"
-                f"上次表情 JSON：{expression_json}\n"
-                f"拒绝原因：{feedback or '（用户未说明）'}\n"
-                f"用户原话：{user_text}\n"
-                "请用 build_action 生成一个和上次明显不一样的动作，"
-                "用 build_expression 换一个相配的表情，并给出新的简短回复。"
-            )
         if trigger in ("idle", "manual"):
             return "请开始整理记忆库，用工具实际修改，并用 finish 汇总你做的每一处修改。"
         return f"用户说：{user_text}"
@@ -1025,8 +995,6 @@ class AgentBrain:
                 patch["expression"] = resolved
         if args.get("need_agent") is not None:
             patch["need_agent"] = bool(args["need_agent"])
-        if "satisfaction" in args:
-            patch["satisfaction"] = args["satisfaction"]  # store validates the value
         if not patch:
             return {"error": "no updatable fields provided"}
         memory = self._store.update_memory(memory_id, **patch)

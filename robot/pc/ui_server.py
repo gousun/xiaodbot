@@ -7,7 +7,7 @@ endpoints without opening a socket; the HTTP handler only parses and
 forwards.  ``ctx`` carries ``pipeline`` / ``store`` / ``agent`` /
 ``laya_health`` (callable or value) / ``builtins`` / ``idle_interval_sec``.
 
-Endpoints: GET /api/state, POST /api/input, POST /api/satisfaction,
+Endpoints: GET /api/state, POST /api/input,
 GET /api/pending_actions (0040: take + clear the background agent's delayed
 actions), GET /api/memory/tree, GET /api/memory/search?q=, GET /api/memory/node?path=,
 GET /api/memory/{id}, POST /api/agent/organize, GET /api/agent/jobs?limit=,
@@ -63,7 +63,7 @@ _CONFIG_GROUPS: dict[str, set[str]] = {
     "asr": {"provider", "base_url", "api_key", "model", "language"},
     "tts": {"provider", "base_url", "api_key", "model", "voice"},
     "llm": {"base_url", "api_key", "model", "temperature", "thinking", "system_prompt"},
-    "agent": {"base_url", "api_key", "model", "thinking", "idle_interval_sec", "max_regenerate"},
+    "agent": {"base_url", "api_key", "model", "thinking", "idle_interval_sec"},
     "laya": {"base_url", "enabled", "timeout"},
 }
 
@@ -118,7 +118,6 @@ class ApiRouter:
         handlers = {
             ("GET", "/api/state"): self._api_state,
             ("POST", "/api/input"): self._api_input,
-            ("POST", "/api/satisfaction"): self._api_satisfaction,
             ("GET", "/api/pending_actions"): self._api_pending_actions,
             ("GET", "/api/config"): self._api_config_get,
             ("POST", "/api/config"): self._api_config_post,
@@ -216,25 +215,6 @@ class ApiRouter:
         else:
             raise RuntimeError("pipeline.process() must return a dataclass or a mapping")
         return 200, {"ok": True, "result": body}
-
-    def _api_satisfaction(self, ctx: Mapping[str, Any], query: dict, payload: dict) -> tuple[int, dict]:
-        ok = payload.get("ok")
-        if not isinstance(ok, bool):
-            raise _ClientError("field 'ok' must be a boolean")
-        if payload.get("memory_id") is None:
-            raise _ClientError("field 'memory_id' is required")
-        pipeline = ctx.get("pipeline")
-        if pipeline is None:
-            raise RuntimeError("pipeline is not configured")
-        result = pipeline.record_satisfaction(
-            payload["memory_id"],
-            ok,
-            feedback=str(payload.get("feedback") or ""),
-            user_text=str(payload.get("user_text") or ""),
-        )
-        if isinstance(result, dict) and result.get("error"):
-            return 400, {"ok": False, "error": str(result["error"])}
-        return 200, {"ok": True, **(result if isinstance(result, dict) else {})}
 
     def _api_config_get(self, ctx: Mapping[str, Any], query: dict, payload: dict) -> tuple[int, dict]:
         """config.json content with every api_key MASKED (never the real key)."""

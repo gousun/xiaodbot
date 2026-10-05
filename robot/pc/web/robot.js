@@ -481,9 +481,6 @@ function speak(text, hooks) {
 const historyBox = document.getElementById("history");
 const routeBox = document.getElementById("route-lines");
 const routeViz = document.getElementById("route-viz");
-const satisfactionRow = document.getElementById("satisfaction-row");
-const feedbackRow = document.getElementById("feedback-row");
-let lastMemoryId = null;
 
 function addBubble(role, text, meta) {
   const div = document.createElement("div");
@@ -536,39 +533,6 @@ function renderRoute(trace) {
   routeViz.hidden = false;
 }
 
-function showSatisfaction(memoryId) {
-  if (memoryId == null) { satisfactionRow.hidden = true; return; }
-  lastMemoryId = memoryId;
-  satisfactionRow.hidden = false;
-  feedbackRow.hidden = true;
-}
-
-async function submitSatisfaction(ok) {
-  if (lastMemoryId == null) return;
-  const feedback = document.getElementById("feedback-input").value.trim();
-  try {
-    const data = await api("POST", "/api/satisfaction", { memory_id: lastMemoryId, ok, feedback });
-    if (ok) {
-      satisfactionRow.hidden = true;
-      addBubble("bot", "谢谢你的肯定！");
-      playExpression(EXPRESSION_FALLBACKS.happy);
-      return;
-    }
-    feedbackRow.hidden = true;
-    if (data.action) {
-      addBubble("bot", data.reply_text || "我重新学了一个动作，再看一次～");
-      playAction(data.action);
-    } else {
-      addBubble("bot", data.reply_text || "好的，我会改进的。");
-    }
-    refreshState();
-  } catch (err) { /* showError 已提示 */ }
-}
-
-document.getElementById("sat-ok").addEventListener("click", () => submitSatisfaction(true));
-document.getElementById("sat-bad").addEventListener("click", () => { feedbackRow.hidden = false; });
-document.getElementById("feedback-send").addEventListener("click", () => submitSatisfaction(false));
-
 document.getElementById("input-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = document.getElementById("text-input");
@@ -580,7 +544,6 @@ document.getElementById("input-form").addEventListener("submit", async (event) =
   try {
     const data = await api("POST", "/api/input", { text });
     const result = data.result;
-    lastMemoryId = result.memory_id;
     addBubble("bot", result.reply_text || "（小 S 沉默了一下）", result);
     renderRoute(result.trace);
     const packaged = result.package && result.package.expression ? result.package.expression : null;
@@ -594,10 +557,7 @@ document.getElementById("input-form").addEventListener("submit", async (event) =
       actionTag = addActionTag(action.label || action.name || "未命名");
       playAction(action, () => {
         if (actionTag) actionTag.classList.remove("show");
-        showSatisfaction(result.memory_id);
       });
-    } else {
-      showSatisfaction(result.memory_id);
     }
     speak(result.reply_text, {
       onstart: () => { if (actionTag) actionTag.classList.add("show"); },
@@ -617,11 +577,10 @@ function memoryCard(memory) {
   div.className = "memory-card";
   const actionText = memory.action ? memory.action.label || memory.action.name : "无动作";
   const exprText = memory.expression ? memory.expression.label || memory.expression.name : "无表情";
-  const satisfaction = memory.satisfaction === 1 ? "满意" : memory.satisfaction === 0 ? "不满意" : "未评价";
   div.innerHTML =
     `<div class="title">${memory.title} <span class="meta">#${memory.id}</span></div>` +
     `<div class="fields">回复：${memory.reply_text || "—"} · 动作：${actionText} · 表情：${exprText} · ` +
-    `命中 ${memory.hit_count} 次 · ${satisfaction} ` +
+    `命中 ${memory.hit_count} 次 ` +
     `${memory.need_agent ? '<span class="need-agent">需 agent</span>' : ""}</div>`;
   return div;
 }

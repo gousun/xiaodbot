@@ -119,19 +119,16 @@ h3 { margin: 10px 0 4px; font-size: 13px; color: #aebdd0; }
 .route-line .pass { color: #3ddc84; }
 .route-line .fail { color: #e08a8a; }
 
-#satisfaction-row, #feedback-row, #route-viz { margin-top: 8px; flex: 0 0 auto; }
-#satisfaction-row button, #feedback-send, #organize-btn, #input-form button, #search-form button {
+#route-viz { margin-top: 8px; flex: 0 0 auto; }
+#organize-btn, #input-form button, #search-form button {
   background: #2a4560; color: #d7e1ee; border: 1px solid #43608a;
   border-radius: 8px; padding: 4px 12px; cursor: pointer;
 }
-#satisfaction-row button:hover, #organize-btn:hover { background: #35577c; }
+#organize-btn:hover { background: #35577c; }
 
 #input-form { display: flex; gap: 8px; margin-top: 10px; flex: 0 0 auto; }
 #text-input { flex: 1; background: #0e1319; border: 1px solid #2b3849; color: #d7e1ee;
   border-radius: 8px; padding: 8px 10px; }
-#feedback-input { flex: 1; background: #0e1319; border: 1px solid #2b3849; color: #d7e1ee;
-  border-radius: 8px; padding: 6px 8px; margin-right: 6px; }
-#feedback-row { display: flex; }
 
 /* ---- 记忆 / Agent ---- */
 #search-form { display: flex; gap: 8px; margin-bottom: 8px; }
@@ -179,7 +176,7 @@ h3 { margin: 10px 0 4px; font-size: 13px; color: #aebdd0; }
   border-radius: 6px; padding: 5px 8px; font-size: 12px;
 }
 /* 0026：窄窗口下弹性输入框不撑破面板 */
-#text-input, #search-input, #feedback-input { min-width: 0; }
+#text-input, #search-input { min-width: 0; }
 #settings-save {
   width: 100%; background: #2a4560; color: #d7e1ee; border: 1px solid #43608a;
   border-radius: 8px; padding: 8px; cursor: pointer; margin-top: 8px;
