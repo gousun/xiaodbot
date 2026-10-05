@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from datetime import datetime
 
+import expression_model
 from action_model import validate_action
 from expression_model import validate_expression
 from agent_brain import (
@@ -1169,3 +1170,142 @@ class TestKeywordsGuidance(AgentTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestExpressionJsonStringArg(unittest.TestCase):
+    """0039c：模型常把 build_expression 返回的对象**序列化成 JSON 字符串**再传给
+    create_memory / update_memory / remember。旧实现把它当"表情名"查库，报
+    unknown expression name: {"name": "happy", ...}，白费一步（拖慢 agent，
+    有时步数用尽还会丢掉动作）。实测 transcript 里就是这么炸的。
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = MemoryStore(os.path.join(self.dir, "m.db"))
+        self.store.ensure_path(["g"], description="测试")
+        self.brain = AgentBrain(self.store, config={"agent": {"api_key": "k", "base_url": "http://x"}})
+
+    def tearDown(self):
+        self.store.close()
+
+    def _spec(self):
+        return expression_model.resolve_expression("happy")
+
+    def test_create_memory_accepts_json_string_expression(self):
+        payload = json.dumps(self._spec(), ensure_ascii=False)
+        result = self.brain._tool_create_memory(
+            {"index_path": "g", "title": "打招呼", "expression": payload}
+        )
+        self.assertNotIn("error", result)
+        mid = result["memory_id"]
+        self.assertEqual(self.store.get_memory(mid)["expression"]["name"], "happy")
+
+    def test_update_memory_accepts_json_string_expression(self):
+        mid = self.store.create_memory("g", "打招呼")
+        payload = json.dumps(self._spec(), ensure_ascii=False)
+        result = self.brain._tool_update_memory({"memory_id": mid, "expression": payload})
+        self.assertNotIn("error", result)
+        self.assertEqual(self.store.get_memory(mid)["expression"]["name"], "happy")
+
+    def test_remember_accepts_json_string_expression(self):
+        payload = json.dumps(self._spec(), ensure_ascii=False)
+        result = self.brain._tool_remember(
+            {"index_path": "g", "title": "打招呼", "expression": payload}
+        )
+        self.assertNotIn("error", result)
+        self.assertEqual(self.store.get_memory(result["memory_id"])["expression"]["name"], "happy")
+
+    def test_builtin_name_still_works(self):
+        result = self.brain._tool_create_memory(
+            {"index_path": "g", "title": "打招呼", "expression": "happy"}
+        )
+        self.assertNotIn("error", result)
+        self.assertEqual(self.store.get_memory(result["memory_id"])["expression"]["name"], "happy")
+
+    def test_malformed_json_string_still_errors_without_raising(self):
+        result = self.brain._tool_create_memory(
+            {"index_path": "g", "title": "打招呼", "expression": '{"name": "happy"'}
+        )
+        self.assertIn("error", result)
+        self.assertEqual(self.store.find_memories("g"), [])
+
+    def test_invalid_json_spec_reports_validation_errors(self):
+        payload = json.dumps({"name": "custom"}, ensure_ascii=False)  # 缺必填字段
+        result = self.brain._tool_create_memory(
+            {"index_path": "g", "title": "打招呼", "expression": payload}
+        )
+        self.assertIn("validation_errors", result)
+
+
+class TestActionJsonStringArg(unittest.TestCase):
+    """0039c：与 expression 对称——模型也会把 build_action 返回的对象序列化成
+    JSON 字符串传进 action 参数（实测 transcript: unknown action name: {"name": "forward"}）。
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = MemoryStore(os.path.join(self.dir, "m.db"))
+        self.store.ensure_path(["g"], description="测试")
+        self.brain = AgentBrain(self.store, config={"agent": {"api_key": "k", "base_url": "http://x"}})
+
+    def tearDown(self):
+        self.store.close()
+
+    def test_action_json_string_is_parsed(self):
+        payload = json.dumps({"name": "wave"}, ensure_ascii=False)
+        result = self.brain._tool_create_memory(
+            {"index_path": "g", "title": "挥手", "action": payload}
+        )
+        self.assertNotIn("error", result)
+        action = self.store.get_memory(result["memory_id"])["action"]
+        self.assertEqual(action["name"], "wave")
+        self.assertEqual(validate_action(action), [])  # 解析成**完整**合法 spec
+
+    def test_action_json_full_spec_is_parsed(self):
+        from action_model import builtin_actions
+        payload = json.dumps(builtin_actions()["nod"], ensure_ascii=False)
+        result = self.brain._tool_remember(
+            {"index_path": "g", "title": "点头", "action": payload}
+        )
+        self.assertNotIn("error", result)
+        self.assertEqual(self.store.get_memory(result["memory_id"])["action"]["name"], "nod")
+
+    def test_malformed_action_json_still_errors(self):
+        result = self.brain._tool_create_memory(
+            {"index_path": "g", "title": "挥手", "action": '{"name": "wave"'}
+        )
+        self.assertIn("error", result)
+
+
+class TestBuildActionPartialSpec(unittest.TestCase):
+    """0039c：spec 参数改为**在选中的内置动作之上合并**，不是整体替换。
+    模型常只给不完整的 spec（例如只有 keyframes），旧实现直接校验失败、白费一步。"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = MemoryStore(os.path.join(self.dir, "m.db"))
+        self.store.ensure_path(["g"], description="测试")
+        self.brain = AgentBrain(self.store, config={"agent": {"api_key": "k", "base_url": "http://x"}})
+
+    def tearDown(self):
+        self.store.close()
+
+    def test_partial_spec_is_completed_from_builtin(self):
+        result = self.brain._tool_build_action({
+            "description": "快速前进",
+            "name_hint": "forward",
+            "spec": {"keyframes": [{"t": 0, "tracks": {"linear": 0.9}}, {"t": 500, "tracks": {"linear": 0.9}}]},
+        })
+        self.assertNotIn("error", result)
+        spec = result["action"]
+        self.assertEqual(validate_action(spec), [])       # 补全成完整合法 spec
+        self.assertGreater(spec["duration_ms"], 0)        # 缺失字段由内置动作补上
+        self.assertEqual(spec["keyframes"][0]["tracks"]["linear"], 0.9)  # 模型给的值优先
+
+    def test_full_spec_still_wins(self):
+        from action_model import builtin_actions
+        full = builtin_actions()["nod"]
+        result = self.brain._tool_build_action({"description": "点头", "spec": full})
+        self.assertNotIn("error", result)
+        self.assertEqual(result["action"]["name"], "nod")
+        self.assertEqual(result["action"]["duration_ms"], full["duration_ms"])

@@ -910,6 +910,17 @@ class AgentBrain:
             name = value.strip()
             if name in builtins:
                 return copy.deepcopy(builtins[name]), None
+            # 0039c：模型也会把 build_action 刚返回的对象**序列化成 JSON 字符串**再传进来
+            # （实测 transcript：unknown action name: {"name": "forward"}），白费一步。
+            # 与 expression 侧对称处理：先尝试按 JSON 解析，成功就递归走 dict 分支。
+            if name.startswith("{"):
+                parsed: Any = None
+                try:
+                    parsed = json.loads(name)
+                except (TypeError, ValueError):
+                    parsed = None
+                if isinstance(parsed, dict):
+                    return self._resolve_action_arg(parsed)
             return None, f"unknown action name: {name}{known}；也可以传完整 ActionSpec"
         if isinstance(value, dict):
             if action_model.validate_action(value) == []:
@@ -923,6 +934,50 @@ class AgentBrain:
             return None, f"invalid action spec: {'; '.join(action_model.validate_action(value))}{known}"
         return None, f"action must be a builtin name string or an ActionSpec object, got {type(value).__name__}"
 
+    def _resolve_expression_arg(self, value: Any) -> tuple[dict | None, dict | None]:
+        """0039c：把模型给的 expression 参数归一化成完整表情 spec（create_memory /
+        update_memory / remember 共用，与 _resolve_action_arg 对称）。
+
+        支持：None → None；完整 spec（dict，校验通过原样返回）；内置表情名（str）；
+        **JSON 文本形式的 spec** —— 实测模型常把 build_expression 刚返回的对象
+        **序列化成字符串**再传进来，旧实现当成"表情名"去查库，于是报
+        ``unknown expression name: {"name": "happy", ...}`` 白费一步（拖慢 agent、
+        有时还会因为步数用尽而丢掉动作）。解析失败返回 (None, 错误字符串)，
+        错误以**结构化 payload** 返回（``{"error": ..., "validation_errors": [...]}``），
+        调用方直接 ``return`` 即可，与原实现的响应形状保持一致。"""
+        if value is None:
+            return None, None
+        known = "；可用内置表情：" + "、".join(sorted(expression_model.BUILTIN_LIBRARY))
+        if isinstance(value, dict):
+            errors = expression_model.validate_expression(value)
+            if errors:
+                return None, {"error": "invalid expression spec", "validation_errors": errors}
+            return copy.deepcopy(value), None
+        if isinstance(value, str):
+            text = value.strip()
+            if text.startswith("{"):
+                parsed: Any = None
+                try:
+                    parsed = json.loads(text)
+                except (TypeError, ValueError):
+                    parsed = None
+                if isinstance(parsed, dict):
+                    errors = expression_model.validate_expression(parsed)
+                    if errors:
+                        return None, {"error": "invalid expression spec", "validation_errors": errors}
+                    return parsed, None
+            if text in expression_model.BUILTIN_LIBRARY:
+                return expression_model.resolve_expression(text), None
+            return None, {
+                "error": f"unknown expression name: {text}{known}",
+                "known": sorted(expression_model.BUILTIN_LIBRARY),
+            }
+        return None, {
+            "error": (
+                f"expression must be a builtin name string or a spec object, got {type(value).__name__}"
+            )
+        }
+
     def _tool_create_memory(self, args: dict) -> dict:
         index_path = _clean_str(args.get("index_path"))
         title = _clean_str(args.get("title"))
@@ -931,25 +986,9 @@ class AgentBrain:
         action, action_error = self._resolve_action_arg(args.get("action"))
         if action_error:
             return {"error": action_error}
-        expression_arg = args.get("expression")
-        expression: dict[str, Any] | None = None
-        if expression_arg is not None:
-            if isinstance(expression_arg, str):
-                name = expression_arg.strip()
-                if name not in expression_model.BUILTIN_LIBRARY:
-                    return {
-                        "error": f"unknown expression name: {name}",
-                        "known": sorted(expression_model.BUILTIN_LIBRARY),
-                    }
-                expression = expression_model.resolve_expression(name)
-            elif isinstance(expression_arg, dict):
-                errors = expression_model.validate_expression(expression_arg)
-                if errors:
-                    # 不抛：把校验错误回给模型，让它重试。
-                    return {"error": "invalid expression spec", "validation_errors": errors}
-                expression = expression_arg
-            else:
-                return {"error": "expression must be a builtin name string or a spec object"}
+        expression, expression_error = self._resolve_expression_arg(args.get("expression"))
+        if expression_error:
+            return expression_error
         memory_id = self._store.create_memory(
             index_path,
             title,
@@ -977,24 +1016,13 @@ class AgentBrain:
                 return {"error": action_error}
             patch["action"] = action
         if "expression" in args:
-            expression_arg = args["expression"]
-            if expression_arg is None:
+            if args["expression"] is None:
                 patch["expression"] = None  # null＝清除表情
-            elif isinstance(expression_arg, str):
-                name = expression_arg.strip()
-                if name not in expression_model.BUILTIN_LIBRARY:
-                    return {
-                        "error": f"unknown expression name: {name}",
-                        "known": sorted(expression_model.BUILTIN_LIBRARY),
-                    }
-                patch["expression"] = expression_model.resolve_expression(name)
-            elif isinstance(expression_arg, dict):
-                errors = expression_model.validate_expression(expression_arg)
-                if errors:
-                    return {"error": "invalid expression spec", "validation_errors": errors}
-                patch["expression"] = expression_arg
             else:
-                return {"error": "expression must be a builtin name string, a spec object or null"}
+                resolved, expression_error = self._resolve_expression_arg(args["expression"])
+                if expression_error:
+                    return expression_error
+                patch["expression"] = resolved
         if args.get("need_agent") is not None:
             patch["need_agent"] = bool(args["need_agent"])
         if "satisfaction" in args:
@@ -1018,7 +1046,13 @@ class AgentBrain:
         override = args.get("spec")
         base = self._pick_builtin(description, name_hint)
         if isinstance(override, dict):
-            spec = copy.deepcopy(override)
+            # 0039c：spec 过去是**整体替换** base，模型给一个不完整的 spec（例如只写了
+            # keyframes、没写 duration_ms）就直接报 invalid action spec，白费一步，
+            # 步数用尽时还会丢掉动作（实测 transcript 里就是这样）。
+            # 改为**在 base 之上合并**：模型明确给的键覆盖 base，缺的键由 base 补全，
+            # 与 _resolve_action_arg 处理 {"name": "wave"} 简写的方式保持一致。
+            spec = copy.deepcopy(base)
+            spec.update({k: v for k, v in override.items()})
             if not _clean_str(spec.get("name")):
                 hint = name_hint if isinstance(name_hint, str) and name_hint.strip() else base["name"]
                 spec["name"] = hint.strip()
