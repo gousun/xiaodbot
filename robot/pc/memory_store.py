@@ -971,6 +971,32 @@ class MemoryStore:
         if cur.rowcount == 0:
             raise ValueError(f"agent job does not exist: id={job_id}")
 
+    def reap_stale_agent_jobs(self, older_than_sec: int = 600) -> int:
+        """0050：把卡在 running 的僵死任务标记为 failed，返回处理条数。
+
+        背景（实测）：agent 在线程里崩掉时可能来不及调用 finish_agent_job，
+        任务会永远停在 running；而任何"等待空闲"的消费者（UI 的最近任务列表、
+        外部脚本）都会被它永久挡住——实测有一个僵死任务让后续每一轮都白等满超时。
+
+        只处理 ts 早于 now - older_than_sec 的 running 任务；正在正常跑的任务
+        不会被误伤。任何异常都返回 0，绝不影响调用方。
+        """
+        try:
+            self._check_open()  # 必须放在 try 内：契约是"绝不抛"，库已关也返回 0
+            cutoff = (
+                datetime.now() - timedelta(seconds=max(1, int(older_than_sec)))
+            ).isoformat(timespec="seconds")
+            with self._lock:
+                cur = self._conn.execute(
+                    "UPDATE agent_job SET status = ?, summary = ? "
+                    "WHERE status = ? AND ts < ?",
+                    ("failed", "stale: 超过时限仍为 running，已回收", "running", cutoff),
+                )
+                self._conn.commit()
+            return int(cur.rowcount or 0)
+        except Exception:  # noqa: BLE001 - 回收失败绝不影响调用方
+            return 0
+
     def recent_agent_jobs(self, limit: int = 20) -> list[dict[str, Any]]:
         self._check_open()
         with self._lock:

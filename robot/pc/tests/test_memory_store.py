@@ -1100,3 +1100,51 @@ class TestMatchMemoryLooseBigram(StoreTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestStaleAgentJobReaper(unittest.TestCase):
+    """0050：卡在 running 的 agent_job 会被回收成 failed。实测有个僵死任务让后续
+    每一轮"等待空闲"都白等满超时；UI 也会永久显示它在跑。"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.store = MemoryStore(os.path.join(self.dir, "m.db"))
+
+    def tearDown(self):
+        self.store.close()
+
+    def _job(self, ts):
+        with self.store._lock:
+            cur = self.store._conn.execute(
+                "INSERT INTO agent_job (ts, trigger, status, summary, transcript) VALUES (?,?,?,?,?)",
+                (ts, "miss", "running", "", ""),
+            )
+            self.store._conn.commit()
+        return int(cur.lastrowid)
+
+    def test_old_running_job_is_reaped(self):
+        from datetime import datetime, timedelta
+        old = (datetime.now() - timedelta(seconds=3600)).isoformat(timespec="seconds")
+        jid = self._job(old)
+        self.assertEqual(self.store.reap_stale_agent_jobs(600), 1)
+        row = [j for j in self.store.recent_agent_jobs(limit=5) if j["id"] == jid][0]
+        self.assertEqual(row["status"], "failed")
+
+    def test_fresh_running_job_is_untouched(self):
+        from datetime import datetime
+        jid = self._job(datetime.now().isoformat(timespec="seconds"))
+        self.assertEqual(self.store.reap_stale_agent_jobs(600), 0)
+        row = [j for j in self.store.recent_agent_jobs(limit=5) if j["id"] == jid][0]
+        self.assertEqual(row["status"], "running")
+
+    def test_finished_jobs_are_not_touched(self):
+        from datetime import datetime, timedelta
+        old = (datetime.now() - timedelta(seconds=3600)).isoformat(timespec="seconds")
+        jid = self._job(old)
+        self.store.finish_agent_job(jid, "done", "ok")
+        self.assertEqual(self.store.reap_stale_agent_jobs(600), 0)
+        self.assertEqual([j for j in self.store.recent_agent_jobs(limit=5) if j["id"] == jid][0]["status"], "done")
+
+    def test_reap_never_raises_on_closed_store(self):
+        self.store.close()
+        self.assertEqual(self.store.reap_stale_agent_jobs(600), 0)

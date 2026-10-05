@@ -25,6 +25,33 @@ class LlmError(RuntimeError):
     """Raised when the LLM request fails or dependencies are missing."""
 
 
+# 0048：token 用量累加器（进程级）。
+# 回复走 CloudLLM（流式）、agent 走 AgentLLMClient（非流式），两者都往这里累加，
+# 这样一次长程对话的总消耗可以一次性读出来。任何异常都不影响主链路。
+USAGE_TOTALS: dict[str, int] = {
+    "calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+}
+
+
+def record_usage(usage: Any) -> None:
+    """累加一次 LLM 调用的 token 用量（dict 或 SDK 对象都支持）。"""
+    try:
+        if usage is None:
+            return
+        USAGE_TOTALS["calls"] += 1
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            value = usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)
+            if isinstance(value, int):
+                USAGE_TOTALS[key] += value
+    except Exception:  # noqa: BLE001 - 统计绝不能影响对话
+        pass
+
+
+def reset_usage() -> None:
+    for key in USAGE_TOTALS:
+        USAGE_TOTALS[key] = 0
+
+
 class CloudLLM:
     """OpenAI-compatible chat completions client."""
 
@@ -79,9 +106,15 @@ class CloudLLM:
         if self.thinking:
             # 豆包 seed 系列：思考会让首个 content 延迟数秒（实测 6s -> 0.66s）
             kwargs["extra_body"] = {"thinking": {"type": self.thinking}}
+        # 0048：请求返回 token 用量（流式下最后一个 chunk 带 usage）。
+        # 不支持的提供方会忽略该参数，不影响调用。
+        kwargs["stream_options"] = {"include_usage": True}
         try:
             stream = await client.chat.completions.create(**kwargs)
             async for chunk in stream:
+                usage = getattr(chunk, "usage", None)
+                if usage is not None:
+                    record_usage(usage)
                 if not chunk.choices:
                     continue
                 delta = chunk.choices[0].delta

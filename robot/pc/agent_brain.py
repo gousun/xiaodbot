@@ -128,7 +128,24 @@ class AgentLLMClient:
             if self.max_tokens is not None:
                 kwargs["max_tokens"] = self.max_tokens
             response = client.chat.completions.create(**kwargs)
-            return self._normalize_object_message(response.choices[0].message)
+            # 0048：把 agent 侧的 token 用量也累加进同一个统计器（本地导入避免循环依赖）
+            try:
+                from llm_cloud import record_usage
+                record_usage(getattr(response, "usage", None))
+            except Exception:  # noqa: BLE001 - 统计绝不能影响对话
+                pass
+            message = self._normalize_object_message(response.choices[0].message)
+            # 0049：空回复（既没内容也没工具调用）重试一次——Ark/GLM 偶发空返回，
+            # 否则 agent 会直接把"没回话"当成结束条件，白白浪费整轮。
+            if not (message.get("content") or message.get("tool_calls")):
+                response = client.chat.completions.create(**kwargs)
+                try:
+                    from llm_cloud import record_usage as _ru
+                    _ru(getattr(response, "usage", None))
+                except Exception:  # noqa: BLE001
+                    pass
+                message = self._normalize_object_message(response.choices[0].message)
+            return message
         except AgentLLMError:
             raise
         except Exception as exc:  # noqa: BLE001

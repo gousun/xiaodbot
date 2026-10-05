@@ -359,16 +359,27 @@ class ReplyGenerator:
         """Never-fail variant: ``(text, False)`` on success, else
         ``(memory.reply_text or DEFAULT_FALLBACK, True)`` with a WARNING log —
         failures are never silent.  Non-LlmError exceptions still propagate
-        (they are bugs, not LLM failures)."""
-        try:
-            text = self.generate_sync(user_text, memory=memory, history=history,
-                                      context_summary=context_summary, persona=persona)
-        except LlmError as exc:
-            log.warning("LLM reply failed, falling back: %s", exc)
-            return _fallback_text(memory), True
-        if not text:
-            log.warning("LLM reply was empty, falling back")
-            return _fallback_text(memory), True
+        (they are bugs, not LLM failures).
+
+        0049：**空返回/请求失败会重试一次**。实测 300 轮里 8% 的回复是兜底话术，
+        而 Ark/GLM 的空返回往往只是偶发（下一句就好），重试的性价比极高；
+        重试仍失败才退到兜底。非 LlmError 的异常（程序 bug）**不重试**，直接抛。
+        """
+        for attempt in (1, 2):
+            try:
+                text = self.generate_sync(user_text, memory=memory, history=history,
+                                          context_summary=context_summary, persona=persona)
+            except LlmError as exc:
+                log.warning("LLM reply failed (attempt %d/2): %s", attempt, exc)
+                text = ""
+            if text:
+                if attempt == 2:
+                    log.info("LLM reply succeeded on retry")  # 重试救回来的，便于统计
+                return text, False
+            if attempt == 1:
+                log.warning("LLM reply was empty, retrying once")
+        log.warning("LLM reply was empty after retry, falling back")
+        return _fallback_text(memory), True
         return text, False
 
     # --- 0042b：idle 上下文压缩（滚动摘要的增量合并） -------------------------

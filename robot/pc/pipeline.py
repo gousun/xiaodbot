@@ -618,7 +618,17 @@ class ProcessingPipeline:
                 result = agent.handle_miss(text, **kwargs)
                 self._enqueue_pending_action(text, spoken_reply, result)
             except Exception:  # noqa: BLE001 - 后台任务异常必须吞掉
-                log.exception("background reply-first agent task failed")
+                # 0050：失败重试一次。实测 300 轮里 6/107（5.6%）的 agent 任务失败
+                # （LLM 超时等），失败意味着**用户只听到回复、动作没来、记忆也没写**，
+                # 而且是静默的——重试的性价比很高。重试仍失败只记日志，不影响主链路。
+                log.exception("background reply-first agent task failed, retrying once")
+                try:
+                    time.sleep(1.0)
+                    result = agent.handle_miss(text, **kwargs)
+                    self._enqueue_pending_action(text, spoken_reply, result)
+                    log.info("background agent succeeded on retry")
+                except Exception:  # noqa: BLE001
+                    log.exception("background agent failed after retry (giving up)")
 
         thread = threading.Thread(target=task, name="reply-first-agent", daemon=True)
         self._bg_threads = [t for t in self._bg_threads if t.is_alive()]
@@ -727,6 +737,16 @@ class ProcessingPipeline:
         interval = normalize_idle_interval(self._config["agent"].get("idle_interval_sec"))
         if not should_run_idle(self._last_idle_ts, now_iso, interval):
             return None
+        # 0050：顺手回收僵死任务（卡在 running 的 agent_job）——它会让 UI/脚本
+        # 永久认为"还有任务在跑"，从而一直等待。放最前面，失败也不影响后续步骤。
+        try:
+            reaped = self._store.reap_stale_agent_jobs(
+                int((self._config.get("agent") or {}).get("stale_job_sec", 600))
+            )
+            if reaped:
+                log.info("reaped %d stale agent job(s)", reaped)
+        except Exception:  # noqa: BLE001
+            log.exception("stale agent job reaping failed")
         result = self._ensure_agent().organize("idle")
         self._last_idle_ts = now_iso
         # 0043 人格进化：独立 try/except——进化失败绝不影响 organize 的结果与返回值
