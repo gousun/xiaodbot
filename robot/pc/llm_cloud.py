@@ -47,6 +47,10 @@ def record_usage(usage: Any) -> None:
         pass
 
 
+# 0050：最近一次流式调用的 finish_reason（诊断截断用）
+LAST_FINISH_REASON: str = ""
+
+
 def reset_usage() -> None:
     for key in USAGE_TOTALS:
         USAGE_TOTALS[key] = 0
@@ -117,6 +121,15 @@ class CloudLLM:
                     record_usage(usage)
                 if not chunk.choices:
                     continue
+                # 0050：记录结束原因——"length" 说明被 max_tokens 截断
+                # （GLM 默认会推理，推理 token 会把正文预算吃光，正文即为空）。
+                try:
+                    global LAST_FINISH_REASON
+                    fr = getattr(chunk.choices[0], "finish_reason", None)
+                    if fr:
+                        LAST_FINISH_REASON = fr
+                except Exception:  # noqa: BLE001
+                    pass
                 delta = chunk.choices[0].delta
                 text = getattr(delta, "content", None)
                 if text:

@@ -23,6 +23,7 @@ import json
 import logging
 import re
 import threading
+import time
 from typing import Any, Mapping, Sequence
 
 from llm_cloud import CloudLLM, LlmError
@@ -377,7 +378,28 @@ class ReplyGenerator:
                     log.info("LLM reply succeeded on retry")  # 重试救回来的，便于统计
                 return text, False
             if attempt == 1:
-                log.warning("LLM reply was empty, retrying once")
+                # 0050：重试前**退避**。实测 v2 加了重试后兜底率反而从 8% 升到 13.2%，
+                # 因为这些空返回多半来自端点限流/降级，**立即重发等于加倍施压**。
+                # 退避 1 秒再做第二次，间隔可配（llm.retry_backoff_sec）。
+                log.warning("LLM reply was empty, retrying once after backoff")
+                # 0050：**放宽 max_tokens** 再重试。实测最常见的空返回原因是
+                # finish_reason="length"——GLM 默认推理，193/200 的预算被推理吃掉，
+                # 正文只剩几个 token 甚至为空。同样的预算重试必然同样失败，所以这里放大。
+                try:
+                    client_obj = self._ensure_client()
+                    current = getattr(client_obj, "max_tokens", None)
+                    if current:
+                        client_obj.max_tokens = max(int(current) * 4, 1500)
+                        log.warning("retry with larger max_tokens: %s -> %s",
+                                    current, client_obj.max_tokens)
+                except Exception:  # noqa: BLE001 - 放宽失败就按原预算重试
+                    pass
+                try:
+                    time.sleep(max(0.0, float((self._config or {}).get("llm", {}).get(
+                        "retry_backoff_sec", 1.0
+                    ))))
+                except Exception:  # noqa: BLE001 - 退避失败就直接重试
+                    time.sleep(1.0)
         log.warning("LLM reply was empty after retry, falling back")
         return _fallback_text(memory), True
         return text, False
