@@ -228,6 +228,34 @@ def looks_like_remember_request(text: Any) -> bool:
     return any(cue in value for cue in REMEMBER_CUES)
 
 
+# 0053：闲聊/笑话的**确定性**线索。0045 只把"不要记闲聊"写进 prompt，实测模型不稳
+# 守（出现了 weather/sunny 与把笑话原文存进记忆）。这里做代码级兜底。
+CHITCHAT_CUES: tuple[str, ...] = (
+    "讲个笑话", "笑话", "天气", "在吗", "在不在", "你好", "您好", "嗨", "哈喽",
+    "晚安", "早安", "早上好", "晚上好", "谢谢", "再见", "拜拜", "无聊", "唱歌", "唱首歌",
+)
+# 出现这些就说明这句话**夹带了值得记住的信息**，不能当闲聊丢掉。
+# （否则「你好呀，我最近在学吉他」会被误判成闲聊，把事实一起删掉。）
+FACT_MARKERS: tuple[str, ...] = (
+    # 以"我"开头的自述几乎都是值得记住的信息，尽量放宽（宁可漏判也不误删）
+    "我叫", "我的", "我喜欢", "我爱", "我住", "我在", "我养", "我每天", "我周末",
+    "我最近", "我平时", "我有", "我想", "我打算", "我要", "我怕", "我讨厌",
+    "我今年", "我明年", "我明天", "我记得", "我不", "我从来", "我一般", "我通常",
+    "记住", "帮我记", "名字", "生日", "过敏", "不喜欢", "讨厌",
+)
+
+
+def looks_like_chitchat(text: Any) -> bool:
+    """这句话是否**纯闲聊/笑话**（不含值得记住的信息）。
+
+    判据：命中闲聊线索 **且** 不含任何事实标记。宁可漏判（不删）也不误删——
+    误删会把用户真正在意的信息丢掉。"""
+    value = "" if text is None else str(text)
+    if not any(cue in value for cue in CHITCHAT_CUES):
+        return False
+    return not any(marker in value for marker in FACT_MARKERS)
+
+
 class ProcessingPipeline:
     """总装：路由 -> 回复/agent -> 下发包 + hit_log（设计 §4.5/§6/§7/§8）。"""
 
@@ -677,6 +705,18 @@ class ProcessingPipeline:
                                 agent_result: Any) -> None:
         """把后台 agent 的产出转成阶段 2 待处理项入队（上限 32，超了丢最旧）。"""
         reply_text, action, expression, memory_id, route_path = _take_agent_result(agent_result)
+        # 0053：闲聊/笑话**不写文字记忆**（用户明确要求"讲笑话只保留动作记忆"）。
+        # 只删**不带动作**的纯文字记忆；带动作的照留（那是"动作记忆"）。
+        if memory_id is not None and looks_like_chitchat(original_text):
+            try:
+                memory = self._store.get_memory(memory_id)
+                if memory and not memory.get("action"):
+                    self._store.delete_memory(memory_id)
+                    log.info("dropped chitchat text memory id=%s for %r",
+                             memory_id, str(original_text)[:20])
+                    memory_id = None
+            except Exception:  # noqa: BLE001 - 过滤失败不影响补发
+                log.exception("chitchat memory filter failed")
         if action is None and expression is None and memory_id is None:
             return  # agent 没有产出任何可补发的东西
         if action is not None:
