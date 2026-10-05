@@ -256,6 +256,44 @@ def looks_like_chitchat(text: Any) -> bool:
     return not any(marker in value for marker in FACT_MARKERS)
 
 
+# 0054：显式事实的**派生关键词**规则表。
+# 背景：0051 的兜底记忆把原句直接当关键词（如「记一下，我家住在幸福小区5栋」），
+# 而用户之后问的是「我住哪」——两者**没有共享 2 字组**，于是检索不到。
+# 实测 0052 的隐式扫描会生成带提问式的关键词（"爱喝什么""爬山吗""会弹吗"），
+# 命中率明显更好；这里把同样的思路做成**确定性规则**，不依赖模型。
+_FACT_KEYWORD_RULES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    # 注意：触发词不能用单字"住"——「记住咯」里的"住"会把住址关键词派发到无关记忆上，
+    # 导致"我住哪"误命中"最爱喝冰美式"那条。用更具体的说法。
+    (("住在", "我家住", "小区", "号楼", "栋", "地址", "住址"),
+     ("住哪", "住在哪", "住哪儿", "家在哪", "住址")),
+    (("叫", "名字", "名叫"), ("叫什么", "名字", "叫什么名字")),
+    (("生日",), ("生日", "哪天生", "什么时候生日")),
+    (("喜欢", "爱好", "最爱"), ("喜欢什么", "爱好", "喜欢啥")),
+    (("喝",), ("喝什么", "爱喝什么")),
+    (("吃", "忌口", "过敏"), ("吃什么", "过敏", "忌口")),
+    (("学", "练"), ("学什么", "在学什么")),
+    (("上班", "工作", "职业"), ("做什么工作", "工作")),
+    (("起床", "睡觉", "几点"), ("几点", "什么时候")),
+)
+
+
+def derive_fact_keywords(text: Any) -> str:
+    """由事实原句派生**提问式关键词**（0054）。
+
+    返回 "原句,派生词1,派生词2…"；没有命中任何规则时只返回原句。
+    纯字符串规则，不调模型；宁可多派生几个也不要让后续问法检索不到。"""
+    raw = "" if text is None else str(text).strip()
+    extra: list[str] = []
+    for triggers, derived in _FACT_KEYWORD_RULES:
+        if any(trigger in raw for trigger in triggers):
+            extra.extend(word for word in derived if word not in raw)
+    seen: list[str] = []
+    for word in [raw, *extra]:
+        if word and word not in seen:
+            seen.append(word)
+    return ",".join(seen)
+
+
 class ProcessingPipeline:
     """总装：路由 -> 回复/agent -> 下发包 + hit_log（设计 §4.5/§6/§7/§8）。"""
 
@@ -1102,7 +1140,10 @@ class ProcessingPipeline:
                 return None
             path = self._store.ensure_path(["user_info"])
             title = raw[:24] or "用户信息"
-            return self._store.create_memory(path, title, reply_text=raw, keywords=raw)
+            # 0054：关键词带上**派生提问式**，否则"我住哪"这类后续问法检索不到。
+            return self._store.create_memory(
+                path, title, reply_text=raw, keywords=derive_fact_keywords(raw),
+            )
         except Exception:  # noqa: BLE001 - 兜底失败绝不影响回复下发
             log.exception("explicit fact memorization failed")
             return None
