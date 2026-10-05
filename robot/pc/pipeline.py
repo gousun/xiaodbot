@@ -213,6 +213,18 @@ PREROUTE_ACTION_CUES: tuple[str, ...] = (
 )
 
 
+# 0051：显式"记住…"的线索词。命中即视为用户明确要求记住信息，走确定性写入兜底。
+REMEMBER_CUES: tuple[str, ...] = (
+    "记住", "记一下", "帮我记", "记着", "记牢", "别忘了", "记下来", "记好", "记录一下",
+)
+
+
+def looks_like_remember_request(text: Any) -> bool:
+    """用户是否**明确要求记住**某事（纯字符串判断，不调模型）。"""
+    value = "" if text is None else str(text)
+    return any(cue in value for cue in REMEMBER_CUES)
+
+
 class ProcessingPipeline:
     """总装：路由 -> 回复/agent -> 下发包 + hit_log（设计 §4.5/§6/§7/§8）。"""
 
@@ -313,8 +325,16 @@ class ProcessingPipeline:
 
         # 0037：确定性匹配优先（第 1 层）；0039：未命中走三层召回的第 2/3 层
         #（Laya 初筛召回 → LLM 精排）。force_agent、开关关闭、need_agent 记忆时跳过。
+        # 0051：**"记住…"是"告诉你一件新事"，不是"查询旧记忆"**，所以跳过召回层。
+        # 实测坑：语义精排会把「记住我家狗狗叫豆豆」与「记住我的名字叫王小明」判成
+        # 同一意图（都是"要求记住某事"），于是走了 HIT 分支 → 事实丢失、还答非所问。
+        announce = looks_like_remember_request(text)
         exact_match: dict[str, Any] | None = None
-        if not force_agent and self._config["memory"].get("exact_match_enabled", True):
+        if (
+            not force_agent
+            and not announce
+            and self._config["memory"].get("exact_match_enabled", True)
+        ):
             exact_match = self._store.match_memory_exact(text)
         exact_hit = (
             exact_match is not None
@@ -328,6 +348,7 @@ class ProcessingPipeline:
             recall_reason = "确定性匹配：{}={}".format(exact_match["source"], exact_match["matched"])
         elif (
             not force_agent
+            and not announce  # 0051：宣告新事实时不走语义召回，交给 MISS → 记忆写入
             and self._config["memory"].get("semantic_recall_enabled", True)
             and not self._skip_semantic_for_speed()
         ):
@@ -439,6 +460,19 @@ class ProcessingPipeline:
                 used_agent = True
                 agent_result = self._ensure_agent().handle_miss(text, history=history)
                 reply_text, action, expression, memory_id, route_path = _take_agent_result(agent_result)
+
+        # 0051：显式"记住…"请求的**确定性兜底**（对所有分支生效：MISS/HIT/降级都要）。
+        # 实测靠后台 agent 只有约 80% 成功率，且会出现"agent 跑完却没建记忆"的
+        # 策略失败；而"用户让记住就得记住"是硬需求，不能交给概率与速度。
+        # 放在这里而不是 reply_first 分支内——否则命中已有记忆的那一轮会绕过它。
+        if announce and memory_id is None:
+            try:
+                memorized_id = self._memorize_explicit_fact(text)
+                if memorized_id is not None:
+                    memory_id = memorized_id
+                    outcome = "fact_memorized"
+            except Exception:  # noqa: BLE001 - 兜底失败绝不影响回复
+                log.exception("explicit-fact fallback memorization failed")
 
         ended = self._clock()
         latency_ms = int((ended - started) * 1000)
@@ -930,6 +964,38 @@ class ProcessingPipeline:
             "4. 保持中文口语、短句为主（通常不超过 50 字），轻松可爱但不过度卖萌。\n"
             "5. 输出只给人格文本本身：不要解释、不要 Markdown、不要加引号。"
         )
+
+    def _memorize_explicit_fact(self, text: str) -> int | None:
+        """0051：把用户**明确要求记住**的事实同步写进记忆，返回新记忆 id。
+
+        这是确定性兜底，不依赖后台 agent——实测 agent 对"记住…"类请求只有约
+        80% 的成功率，而且会出现"agent 正常跑完却压根没建记忆"的策略失败。
+        写最朴素的一条：title/keywords 都用原话、索引挂 user_info 下；
+        后台 agent 之后仍可用它的查重/更新逻辑去完善（查重会命中这条）。
+        已存在同样说法时返回 None（不重复写）。任何失败都返回 None，绝不抛。
+        """
+        try:
+            raw = str(text or "").strip()
+            if not raw:
+                return None
+            # 去重**只认完全相同的说法**，绝不能用模糊匹配：实测「记住我家狗狗叫豆豆」
+            # 与「记住我的名字叫王小明」共享 bigram「住我」（不在停用词表里），会被
+            # 模糊匹配判成"已经存过"，导致新事实被静默丢弃。
+            try:
+                existing = {
+                    str(item.get("keywords") or "").strip()
+                    for item in self._store.find_memories("user_info", include_descendants=True)
+                }
+            except Exception:  # noqa: BLE001
+                existing = set()
+            if raw in existing:
+                return None
+            path = self._store.ensure_path(["user_info"])
+            title = raw[:24] or "用户信息"
+            return self._store.create_memory(path, title, reply_text=raw, keywords=raw)
+        except Exception:  # noqa: BLE001 - 兜底失败绝不影响回复下发
+            log.exception("explicit fact memorization failed")
+            return None
 
     def _memorize_action(self, *, reply_text: str, action: Any, expression: Any,
                          memory_id: int | None, route_path: str | None,
