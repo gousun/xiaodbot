@@ -1148,3 +1148,49 @@ class TestStaleAgentJobReaper(unittest.TestCase):
     def test_reap_never_raises_on_closed_store(self):
         self.store.close()
         self.assertEqual(self.store.reap_stale_agent_jobs(600), 0)
+
+
+# ---- 0052：fact_scan（idle 隐式事实提取的水位线） ----------------------------
+
+class TestFactScan(StoreTestCase):
+    def test_new_db_creates_fact_scan_table_and_survives_reopen(self):
+        # 全新库：建表随 _SCHEMA 一起跑，get 不抛；重开库（CREATE TABLE IF NOT EXISTS）不炸
+        self.assertEqual(
+            self.store.get_fact_scan(),
+            {"scanned_until": 0, "updated_at": ""},
+        )
+        self.store.close()
+        again = MemoryStore(self.db_path)
+        try:
+            self.assertEqual(
+                again.get_fact_scan(),
+                {"scanned_until": 0, "updated_at": ""},
+            )
+        finally:
+            again.close()
+
+    def test_get_fact_scan_defaults(self):
+        data = self.store.get_fact_scan()
+        self.assertEqual(data["scanned_until"], 0)
+        self.assertEqual(data["updated_at"], "")
+
+    def test_set_get_roundtrip(self):
+        written = self.store.set_fact_scan(7)
+        self.assertEqual(written["scanned_until"], 7)
+        self.assertRegex(written["updated_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
+        self.assertEqual(self.store.get_fact_scan(), written)
+        # 覆盖写：新值生效
+        again = self.store.set_fact_scan(42)
+        self.assertEqual(again["scanned_until"], 42)
+        self.assertEqual(self.store.get_fact_scan()["scanned_until"], 42)
+
+    def test_upsert_keeps_single_row(self):
+        self.store.set_fact_scan(1)
+        self.store.set_fact_scan(2)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM fact_scan").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count, 1)  # UPSERT：永远只有 id=1 一行
+        self.assertEqual(self.store.get_fact_scan()["scanned_until"], 2)

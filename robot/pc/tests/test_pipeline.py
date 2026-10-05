@@ -1399,3 +1399,104 @@ class TestIdleContextCompress(PipelineTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---- 0052：idle 隐式事实提取 -------------------------------------------------
+
+class ScanAgent(FakeAgent):
+    """0052：带 extract_implicit_facts 的假 agent（记录调用，返回预置结果或抛错）。"""
+
+    def __init__(self, extract_result: dict | None = None,
+                 extract_error: Exception | None = None) -> None:
+        super().__init__()
+        self.extract_result = extract_result if extract_result is not None else {
+            "created": 2, "summary": "记了 2 条", "steps": 4,
+        }
+        self.extract_error = extract_error
+        self.extract_calls: list[list[dict]] = []
+
+    def extract_implicit_facts(self, turns):
+        self.extract_calls.append([dict(turn) for turn in turns])
+        if self.extract_error is not None:
+            raise self.extract_error
+        return dict(self.extract_result)
+
+
+class TestImplicitFactScan(PipelineTestCase):
+    def seed_turns(self, count: int) -> None:
+        for i in range(1, count + 1):
+            self.store.append_turn("user" if i % 2 else "assistant", f"第{i}句")
+
+    def backdate_all_turns(self, seconds_ago: float) -> None:
+        ts = datetime.fromtimestamp(time.time() - seconds_ago).isoformat(timespec="seconds")
+        conn = sqlite3.connect(self.store.db_path)
+        try:
+            conn.execute("UPDATE conversation SET ts = ?", (ts,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_below_min_turns_skips_scan_and_keeps_watermark(self):
+        # 5 条 < 默认 min_turns=6 → 不调 agent、水位线不动
+        self.seed_turns(5)
+        agent = ScanAgent()
+        result = self.pipeline(agent=agent).maybe_run_idle(now=time.time())
+        self.assertEqual(agent.extract_calls, [])
+        self.assertEqual(self.store.get_fact_scan()["scanned_until"], 0)
+        self.assertEqual(result["implicit_facts_created"], 0)
+
+    def test_scan_runs_once_and_advances_watermark_to_last_turn_id(self):
+        self.seed_turns(6)
+        agent = ScanAgent()
+        result = self.pipeline(agent=agent).maybe_run_idle(now=time.time())
+        self.assertEqual(len(agent.extract_calls), 1)
+        self.assertEqual(len(agent.extract_calls[0]), 6)        # 全部候选都进了扫描
+        self.assertEqual(agent.extract_calls[0][0]["content"], "第1句")
+        self.assertEqual(self.store.get_fact_scan()["scanned_until"], 6)  # 推进到最后一条 id
+        self.assertEqual(result["implicit_facts_created"], 2)
+
+    def test_second_tick_does_not_rescan_same_batch(self):
+        self.seed_turns(6)
+        agent = ScanAgent()
+        pipeline = self.pipeline(agent=agent)
+        pipeline.maybe_run_idle(now=time.time())
+        second = pipeline.maybe_run_idle(now=time.time() + 700)  # 下个 idle 周期
+        self.assertEqual(len(agent.extract_calls), 1)            # 候选为空 → 不重扫
+        self.assertEqual(second["implicit_facts_created"], 0)
+
+    def test_agent_error_keeps_watermark_and_retries_next_tick(self):
+        self.seed_turns(6)
+        agent = ScanAgent(extract_result={"created": 0, "error": "AgentLLMError: api down"})
+        pipeline = self.pipeline(agent=agent)
+        pipeline.maybe_run_idle(now=time.time())
+        self.assertEqual(len(agent.extract_calls), 1)
+        self.assertEqual(self.store.get_fact_scan()["scanned_until"], 0)  # 水位线不动
+        pipeline.maybe_run_idle(now=time.time() + 700)
+        self.assertEqual(len(agent.extract_calls), 2)            # 下个周期重试同一批
+        self.assertEqual(agent.extract_calls[1][0]["content"], "第1句")
+
+    def test_scan_failure_does_not_block_organize_persona_or_compress(self):
+        self.seed_turns(18)
+        self.backdate_all_turns(seconds_ago=31 * 60)
+        agent = ScanAgent(extract_error=RuntimeError("隐式提取炸了"))
+        reply = CompressReply(summary="合并后的摘要")
+        persona_llm = FakePersonaLLM(chunks=["改进后的人格"])
+        pipeline = self.pipeline(agent=agent, reply=reply, persona_llm=persona_llm)
+        result = pipeline.maybe_run_idle(now=time.time())  # 不抛
+        self.assertEqual(result["implicit_facts_created"], 0)
+        self.assertEqual(len(agent.organize_calls), 1)           # organize 照常
+        self.assertEqual(len(persona_llm.prompts), 1)            # 人格进化照常
+        self.assertEqual(len(reply.summarize_calls), 1)          # 上下文压缩照常
+        self.assertEqual(result["context_compressed"], True)
+        again = pipeline.process("你好")                          # 主链路照常
+        self.assertEqual(again.package["type"], "reply.package")
+
+    def test_disabled_config_skips_scan(self):
+        self.seed_turns(6)
+        agent = ScanAgent()
+        result = self.pipeline(
+            agent=agent, config={"agent": {"implicit_fact_scan": False}}
+        ).maybe_run_idle(now=time.time())
+        self.assertEqual(agent.extract_calls, [])
+        self.assertEqual(self.store.get_fact_scan()["scanned_until"], 0)
+        self.assertEqual(result["implicit_facts_created"], 0)

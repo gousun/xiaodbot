@@ -93,6 +93,9 @@ def _normalize_config(raw: Mapping[str, Any] | None) -> dict:
     laya.setdefault("unavailable_policy", "agent")
     agent = dict(raw.get("agent") or {})
     agent.setdefault("idle_interval_sec", DEFAULT_IDLE_INTERVAL_SEC)
+    # 0052：idle 隐式事实提取——开关 + 最少候选轮数（不足则跳过，不调模型）
+    agent.setdefault("implicit_fact_scan", True)
+    agent.setdefault("implicit_fact_min_turns", 6)
     memory = dict(raw.get("memory") or {})
     memory.setdefault("exact_match_enabled", True)  # 0037：确定性记忆匹配默认开
     # 0039：三层召回的第 2/3 层（Laya 初筛召回 + LLM 精排）
@@ -761,10 +764,12 @@ class ProcessingPipeline:
 
     def maybe_run_idle(self, now: Any = None) -> dict | None:
         """§6 空闲整理：到点（agent.idle_interval_sec，最短 60、默认 600，0021 统一夹取）才调 organize。
-        0043：organize 之后顺带尝试人格 idle 进化；0042b：再顺带尝试上下文压缩。
-        三者并列、互不阻塞，任一步失败不影响其它步与返回值；返回值在 organize
-        结果上追加 ``context_compressed``（本次是否写入了新摘要）与
-        ``summary_revision_turns``（本次纳入摘要的轮次数，未压缩为 0）。"""
+        0043：organize 之后顺带尝试人格 idle 进化；0042b：再顺带尝试上下文压缩；
+        0052：最后顺带尝试隐式事实提取（读上次扫描以来的全部对话，找回"没说要记
+        但值得记"的信息）。四者并列、互不阻塞，任一步失败不影响其它步与返回值；
+        返回值在 organize 结果上追加 ``context_compressed``（本次是否写入了新摘要）、
+        ``summary_revision_turns``（本次纳入摘要的轮次数，未压缩为 0）与
+        ``implicit_facts_created``（本次隐式提取新建的记忆条数，未提取/失败为 0）。"""
         if now is None:
             now = self._clock()
         now_iso = _to_iso(now)
@@ -794,9 +799,16 @@ class ProcessingPipeline:
         except Exception:  # noqa: BLE001 - 压缩是锦上添花，任何失败都保持原样
             log.exception("context compression failed (summary kept unchanged)")
             summary_flags = {"context_compressed": False, "summary_revision_turns": 0}
+        # 0052 隐式事实提取：独立 try/except——失败不影响 organize/人格进化/压缩
+        implicit_created = 0
+        try:
+            implicit_created = self._maybe_scan_implicit_facts()
+        except Exception:  # noqa: BLE001 - 隐式提取是锦上添花，任何失败都保持原样
+            log.exception("implicit fact scan failed")
         if isinstance(result, dict):
             merged = dict(result)
             merged.update(summary_flags)
+            merged["implicit_facts_created"] = implicit_created
             return merged
         return result
 
@@ -862,6 +874,64 @@ class ProcessingPipeline:
         log.info("context summary compressed: %d turns folded in (covered_until %d -> %d)",
                  len(payload), covered_until, covered_to)
         return {"context_compressed": True, "summary_revision_turns": len(payload)}
+
+    def _maybe_scan_implicit_facts(self) -> int:
+        """0052：idle 隐式事实提取——把「上次扫描之后到现在」的**全部**对话交给
+        agent（``extract_implicit_facts``），找出用户没明确要求记住、但值得长期
+        记住的信息（喜好/习惯/饮食禁忌/个人信息/约定），由 agent 用 remember
+        写进记忆。返回本次新建的记忆条数。
+
+        水位线 ``fact_scan.scanned_until`` 的推进规则（漏扫比重扫严重，宁可不推）：
+
+        1. ``agent.implicit_fact_scan``（默认 true）为 false → 跳过；
+        2. ``turns_before(scanned_until, 0)``（keep_recent=0 = 要全部）不足
+           ``agent.implicit_fact_min_turns``（默认 6）条 → 跳过且**不调模型**；
+        3. agent 返回 error / 抛异常 / 没有该方法 → 水位线**不动**（下个 idle
+           周期重扫同一批，不会漏）；
+        4. 成功（即使 created=0，模型判定没什么可记）→ 水位线推进到被扫描的
+           最后一条对话 id，同一批不重扫。
+
+        绝不抛：调用处（maybe_run_idle）另有独立 try/except 兜底。"""
+        agent_cfg = self._config.get("agent") or {}
+        if not agent_cfg.get("implicit_fact_scan", True):
+            return 0
+        min_turns = max(0, _cfg_int(agent_cfg, "implicit_fact_min_turns", 6))
+        try:
+            scanned_until = int(self._store.get_fact_scan().get("scanned_until") or 0)
+        except Exception:  # noqa: BLE001
+            log.exception("failed to read fact scan watermark")
+            return 0
+        try:
+            turns = self._store.turns_before(scanned_until, 0)  # keep_recent=0：要全部
+        except Exception:  # noqa: BLE001
+            log.exception("failed to read turns for implicit fact scan")
+            return 0
+        if len(turns) < min_turns:
+            return 0
+        # store 轮次（role/text）转成 agent 的 {"role", "content"} 形状（与压缩同款）
+        payload = [
+            {"role": turn.get("role"), "content": turn.get("text")}
+            for turn in turns
+            if isinstance(turn, Mapping) and turn.get("role") in ("user", "assistant")
+        ]
+        if not payload:
+            return 0
+        try:
+            outcome = self._ensure_agent().extract_implicit_facts(payload)
+        except Exception as exc:  # noqa: BLE001 - 假件没有该方法/内部异常 → 下次重试
+            log.warning("implicit fact scan agent failed: %s: %s", type(exc).__name__, exc)
+            return 0
+        if not isinstance(outcome, dict) or outcome.get("error"):
+            return 0  # 失败不推进水位线：下次 idle 重试同一批，不会漏
+        created = outcome.get("created")
+        created = created if isinstance(created, int) and not isinstance(created, bool) and created > 0 else 0
+        covered_to = max(int(turn.get("id") or 0) for turn in turns)
+        if covered_to <= scanned_until:
+            return 0
+        self._store.set_fact_scan(covered_to)
+        log.info("implicit fact scan: %d new fact(s), watermark %d -> %d",
+                 created, scanned_until, covered_to)
+        return created
 
     def _maybe_evolve_persona(self, now_iso: str) -> dict | None:
         """0043：idle 人格进化。任一闸门不过/任一步失败 → 返回 None 且**保持原文**：

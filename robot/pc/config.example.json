@@ -23,7 +23,10 @@
     "temperature": 0.3,
     "thinking": "enabled",
     "idle_interval_sec": 600,
-    "max_steps": 5
+    "max_steps": 5,
+    "_comment": "0052 隐式事实提取：implicit_fact_scan=true 时 idle 会把上次扫描以来的全部对话交给 agent，找出没被要求记住但值得长期记住的信息（喜好/习惯/饮食禁忌/个人信息/约定）写进记忆；implicit_fact_min_turns=候选对话不足这个条数就跳过（不调模型）；扫描失败不推进水位线，下个 idle 周期自动重试",
+    "implicit_fact_scan": true,
+    "implicit_fact_min_turns": 6
   },
   "tts": {
     "provider": "mimo",

@@ -18,6 +18,9 @@ agent (§6) and the UI (§9):
   a single row (``id = 1``) plus a revision log used for the daily
   "how many times did it improve today" cap.  A fresh database is seeded
   with :data:`DEFAULT_PERSONA` on first read.
+* ``fact_scan`` — watermark of the idle implicit-fact scan (0052): the last
+  conversation id already scanned for "never asked to remember, but worth
+  remembering" facts; also a single row (``id = 1``).
 
 Legacy databases: missing ``memory.expression`` columns are added
 automatically on open (``PRAGMA table_info`` + ``ALTER TABLE``), so old
@@ -112,6 +115,11 @@ CREATE TABLE IF NOT EXISTS persona_revision (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   revision INTEGER NOT NULL,
   created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fact_scan (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  scanned_until INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_memory_index_path ON memory(index_path);
 CREATE INDEX IF NOT EXISTS idx_index_node_parent ON index_node(parent_path);
@@ -1110,6 +1118,47 @@ class MemoryStore:
                 "SELECT * FROM conversation WHERE id > ? ORDER BY id ASC", (covered,)
             ).fetchall()
         return [_row_to_dict(row) for row in rows if row["id"] not in keep_ids]
+
+    # --- fact scan (0052：idle 隐式事实提取的水位线) ----------------------------
+
+    def get_fact_scan(self) -> dict[str, Any]:
+        """读隐式事实提取的水位线；无记录返回 ``{"scanned_until": 0,
+        "updated_at": ""}``。表里永远最多一行（id=1）。"""
+        self._check_open()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT scanned_until, updated_at FROM fact_scan WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            return {"scanned_until": 0, "updated_at": ""}
+        return {
+            "scanned_until": int(row["scanned_until"]),
+            "updated_at": row["updated_at"],
+        }
+
+    def set_fact_scan(self, scanned_until: int) -> dict[str, Any]:
+        """写入隐式事实提取的水位线（UPSERT 到 id=1，永远只有一行）；返回写入后的 dict。
+
+        ``scanned_until`` 是「隐式事实扫描已覆盖到的最后一条 conversation id」，
+        下次 idle 从这里继续取对话；扫描失败时不推进，下次重试同一批，不会漏。"""
+        self._check_open()
+        try:
+            covered = int(scanned_until)
+        except (TypeError, ValueError):
+            raise ValueError(f"scanned_until must be an integer, got {scanned_until!r}") from None
+        now = _now()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE fact_scan SET scanned_until = ?, updated_at = ? WHERE id = 1",
+                (covered, now),
+            )
+            if cur.rowcount == 0:
+                self._conn.execute(
+                    "INSERT INTO fact_scan (id, scanned_until, updated_at) VALUES (1, ?, ?)",
+                    (covered, now),
+                )
+            self._conn.commit()
+        return {"scanned_until": covered, "updated_at": now}
 
     # --- persona (0043：人格文本 + 修订记录，永远最多一行 id=1) ----------------
 

@@ -1307,3 +1307,73 @@ class TestMissPromptMemoryScope(AgentTestCase):
         create_memory = next(t for t in AGENT_TOOLS if t["function"]["name"] == "create_memory")
         self.assertIn("只有两类情况才建记忆", create_memory["function"]["description"])
         self.assertIn("不要把回复原文", create_memory["function"]["description"])
+
+
+# ---- 0052：idle 隐式事实提取（extract_implicit_facts） ----------------------
+
+class TestImplicitFacts(AgentTestCase):
+    TURNS = [
+        {"role": "user", "content": "我最近在学吉他"},
+        {"role": "assistant", "content": "酷呀，学多久啦"},
+    ]
+
+    def test_extract_implicit_facts_runs_loop_and_counts_created(self):
+        brain, fake = self.brain(
+            script=[
+                assistant(None, [tool_call("c1", "remember", index_path="user_info/likes",
+                                           label="likes", description="用户喜欢的东西",
+                                           title="在学吉他", reply_text="用户最近在学吉他",
+                                           keywords="吉他,学吉他,爱好,喜欢")]),
+                assistant(None, [tool_call("c2", "finish", reply_text="好的",
+                                           summary="新增 1 条：在学吉他")]),
+            ]
+        )
+        result = brain.extract_implicit_facts(list(self.TURNS))
+        self.assertEqual(result["created"], 1)                 # 一条 remember → created=1
+        self.assertEqual(result["summary"], "新增 1 条：在学吉他")
+        self.assertEqual(result["steps"], 2)
+        memories = self.store.find_memories("user_info/likes")
+        self.assertEqual(len(memories), 1)                     # 记忆真的写进了 user_info 下
+        self.assertEqual(memories[0]["title"], "在学吉他")
+        # 对话原文进了 prompt（能看到用户原话）
+        self.assertTrue(any("我最近在学吉他" in str(m.get("content") or "") for m in fake.calls[0]))
+        self.assertEqual(self.store.recent_agent_jobs()[0]["trigger"], "implicit_scan")
+
+    def test_implicit_scan_prompt_demands_selective_memory(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.extract_implicit_facts(list(self.TURNS))
+        prompt = fake.calls[0][0]["content"]  # system prompt
+        self.assertIn("没有明确要求记住", prompt)
+        self.assertIn("不要记", prompt)
+        self.assertIn("find_similar_memories", prompt)         # 查重要求
+        self.assertIn("user_info", prompt)                     # 索引落点
+        self.assertIn("无新增", prompt)                         # 空手而归的出口
+
+    def test_empty_turns_return_zero_without_model_call(self):
+        brain, fake = self.brain(script=[assistant("不应被调到")])
+        result = brain.extract_implicit_facts([])
+        self.assertEqual(result["created"], 0)
+        self.assertEqual(fake.calls, [])                       # 没调模型
+        # 全是无效轮次同样不调
+        result = brain.extract_implicit_facts(
+            [{"role": "user", "content": "   "}, {"role": "system", "content": "x"}]
+        )
+        self.assertEqual(result["created"], 0)
+        self.assertEqual(fake.calls, [])
+
+    def test_llm_error_returns_error_dict_without_raising(self):
+        brain, _ = self.brain(error=AgentLLMError("api down"))
+        result = brain.extract_implicit_facts(list(self.TURNS))  # 不抛
+        self.assertEqual(result["created"], 0)
+        self.assertIn("error", result)
+        self.assertIn("AgentLLMError", result["error"])
+
+    def test_model_writes_nothing_reports_created_zero(self):
+        before = self.store.stats()["memories"]
+        brain, _ = self.brain(
+            script=[assistant(None, [tool_call("c1", "finish", reply_text="好的",
+                                               summary="无新增")])]
+        )
+        result = brain.extract_implicit_facts([{"role": "user", "content": "今天天气不错"}])
+        self.assertEqual(result["created"], 0)
+        self.assertEqual(self.store.stats()["memories"], before)  # 一条都没写

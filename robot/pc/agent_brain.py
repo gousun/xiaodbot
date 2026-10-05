@@ -1,7 +1,10 @@
 """Decision agent: thinking-ON tool-calling loop over the memory store
 (ROBOT-PROCESSING-STAGE §6).
 
-Trigger points: MISS (create index/memory/action), idle & manual organizing.
+Trigger points: MISS (create index/memory/action), idle & manual organizing,
+and the idle implicit-fact scan (0052, trigger ``implicit_scan``: re-read the
+conversation since the last scan and remember what was never asked to be
+remembered but is worth keeping).
 Every run writes an ``agent_job``
 row (``failed`` on exceptions too) via :class:`memory_store.MemoryStore`.
 
@@ -77,6 +80,21 @@ TRIGGER_INSTRUCTIONS: dict[str, str] = {
     "miss": "用户刚才的话没有命中任何记忆。**只有两类情况才建记忆**：(a) 本轮**产生了动作**（动作记忆）；(b) 用户**明确要求记住某条信息**（如「记住我的生日是3月5日」「我叫小明」）。**其它一律不建记忆**——讲笑话、闲聊、寒暄、问天气、问时间、问「你是谁」这类都不建；也**不要把回复原文写进记忆**（尤其是笑话、故事、闲聊内容——写进去，下次会把同一个笑话再讲一遍）。属于这两类时：先用 find_similar_memories 查重——已有相似度 ≥ 0.75 的记忆就 update_memory 更新它（补 keywords/notes/更好的 reply_text），不要新建；没有相似记忆才建记忆：**优先用 remember 一步完成建索引+写记忆**（不要拆成 create_index_node+create_memory 两步），需要单独建索引用 create_index_node；建索引节点时必须同时给出 description（空描述会让路由失败），且 description 要写明区别——与已有兄弟节点语义接近时，必须写清什么时候选它、不选谁；description 里还要给出 2~4 个用户可能说的例子（如：用户说 往前走 / 前进 / 再走一次 时选这个）。" + KEYWORDS_GUIDE + "收尾**必须**调用 finish：reply_text 写「你要直接对用户说的那句话」（口语、50 字以内、不要提记忆/索引/工具这些内部词），summary 写你做了什么改动。",
     "idle": "现在是空闲整理时间。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述（description 不能留空，新建索引节点也必须同时给 description，否则路由会失败）、给缺 keywords 的记忆补关键词——" + KEYWORDS_GUIDE + "删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
     "manual": "用户手动触发了整理。请：合并同义或近似的记忆条目（先用 find_similar_memories 找相似度 ≥ 0.75 的候选，再用 merge_memories 合并，summary 里报告合并了几条）、给空 description 的索引节点补描述（description 不能留空，新建索引节点也必须同时给 description，否则路由会失败）、给缺 keywords 的记忆补关键词——" + KEYWORDS_GUIDE + "删除明显重复的索引节点；用工具实际修改，最后用 finish 汇总。",
+    # 0052：idle 隐式事实提取——任务书与 miss/organize 完全不同（不是整理既有记忆，
+    # 而是从对话里找"没被要求记住但值得记住"的信息）。
+    "implicit_scan": (
+        "现在做的是隐式记忆提取：随后的用户消息里是你上次整理之后到现在的全部对话。"
+        "请从中找出用户**没有明确要求记住**、但**值得长期记住**的信息：喜好、习惯、"
+        "饮食禁忌、个人信息（名字/生日/住址/工作）、约定与计划。"
+        "不要记：寒暄、笑话原文、一次性问答、你自己的回复、纯粹的情绪表达。"
+        "对每条值得记的信息，用 remember 工具写入记忆：index_path 用 user_info 下的合适节点"
+        "（如 user_info/likes、user_info/birthday、user_info/profile），"
+        "keywords 要含 2~4 字短核心词。"
+        "不要重复写入已有记忆：每条写入前先调 find_similar_memories 查重，"
+        "有相似度 ≥ 0.75 的候选就跳过（或 update_memory 补充），绝不新建重复条目。"
+        "没有值得记的就什么都不要写，直接 finish 并在 summary 里说明「无新增」。"
+        "收尾必须调用 finish：summary 写本次新增了几条记忆、各是什么。"
+    ),
 }
 
 
@@ -615,6 +633,48 @@ class AgentBrain:
     def organize(self, trigger: str = "idle") -> dict:
         return self.run("", trigger=trigger)
 
+    def extract_implicit_facts(self, turns: Sequence[Mapping[str, Any]] | None) -> dict:
+        """0052：idle 隐式事实提取——扫描「上次整理之后到现在」的对话，把用户
+        没明确要求记住、但值得长期记住的信息（喜好/习惯/饮食禁忌/个人信息/约定）
+        由模型用 remember 写进记忆。``turns`` 是 ``[{"role", "content"}, ...]``
+        （时间正序，来自 memory_store 的 conversation 表）。
+
+        返回 ``{"created": n, "summary": str, "steps": n}``（created = 本次新建的
+        记忆条数，按 changes 里的 remember/create_memory 计）。绝不抛：空对话
+        不调模型直接返回 0；任何异常返回 ``{"created": 0, "error": "..."}``，
+        由调用方决定是否推进水位线。"""
+        try:
+            lines: list[str] = []
+            for turn in turns or []:
+                if not isinstance(turn, Mapping):
+                    continue
+                role = turn.get("role")
+                content = turn.get("content")
+                if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+                    lines.append(f"{role}: {content.strip()}")
+            if not lines:
+                return {"created": 0, "summary": "没有可扫描的对话", "steps": 0}
+            user_content = (
+                "下面是你上次整理之后到现在的全部对话：\n\n"
+                + "\n".join(lines)
+                + "\n\n请按系统提示做隐式记忆提取，最后用 finish 汇总。"
+            )
+            result = self.run(user_content, trigger="implicit_scan")
+            changes = result.get("changes") if isinstance(result, dict) else None
+            created = sum(
+                1 for change in changes or []
+                if isinstance(change, Mapping) and change.get("op") in ("remember", "create_memory")
+            )
+            summary = str(result.get("summary") or "") if isinstance(result, dict) else ""
+            try:
+                steps = max(0, int(result.get("steps") or 0)) if isinstance(result, dict) else 0
+            except (TypeError, ValueError):
+                steps = 0
+            return {"created": created, "summary": summary, "steps": steps}
+        except Exception as exc:  # noqa: BLE001 - 隐式提取绝不把异常抛给 idle
+            log.exception("implicit fact extraction failed")
+            return {"created": 0, "error": f"{type(exc).__name__}: {exc}"}
+
     # --- loop ----------------------------------------------------------------
 
     def _system_prompt(self, trigger: str) -> str:
@@ -624,6 +684,9 @@ class AgentBrain:
         context = context or {}
         if trigger in ("idle", "manual"):
             return "请开始整理记忆库，用工具实际修改，并用 finish 汇总你做的每一处修改。"
+        if trigger == "implicit_scan":
+            # 0052：user_text 已由 extract_implicit_facts 拼好（对话原文 + 指令），原样下发
+            return user_text
         return f"用户说：{user_text}"
 
     def _ensure_client(self) -> Any:
