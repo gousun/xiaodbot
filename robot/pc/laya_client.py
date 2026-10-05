@@ -694,6 +694,29 @@ _HIT_GUARD_GROUPS: tuple[tuple[str, ...], ...] = (
     ("抬头", "仰头"),
 )
 
+# 0039b：部位互斥按**动作实际驱动的关节**判，而不是看关键词里有没有那个字。
+# 反例（实测）：agent 把「抬头」也写进了抬手记忆的 keywords，于是
+# 「把头抬起来」既命中了关键词子串、又因为记忆里含"头"字而绕过上面的互斥组，
+# 两层守卫同时失效 → 机器人抬手而不是抬头。关节名来自动作 spec 的 keyframes。
+_ARM_JOINT_MARKERS: tuple[str, ...] = ("arm_abduct", "arm_lift")
+_HEAD_JOINT_MARKERS: tuple[str, ...] = ("head_lift",)
+_HEAD_WORDS: tuple[str, ...] = ("头", "脖子")
+_ARM_WORDS: tuple[str, ...] = ("手", "手臂", "胳膊")
+
+
+def _action_driven_parts(action: Any) -> tuple[bool, bool]:
+    """返回 ``(是否驱动手臂关节, 是否驱动头部关节)``；结构不认识时两者皆 False。"""
+    if isinstance(action, str):
+        raw = action
+    elif isinstance(action, Mapping):
+        raw = json.dumps(action, ensure_ascii=False)
+    else:
+        return False, False
+    return (
+        any(marker in raw for marker in _ARM_JOINT_MARKERS),
+        any(marker in raw for marker in _HEAD_JOINT_MARKERS),
+    )
+
 
 def judge_hit(text: Any, memory: Mapping[str, Any], *, overlap_threshold: float = 0.34) -> tuple[bool, str]:
     """0030：命中判别（放行/拒绝 + 原因）。规则按顺序：
@@ -708,6 +731,17 @@ def judge_hit(text: Any, memory: Mapping[str, Any], *, overlap_threshold: float 
     normalized_input = _normalize_for_overlap(text)
     if not normalized_input:
         return True, "empty_input"
+    # 0039b：部位互斥必须排在「关键词子串放行」**之前**，否则会被它抢先放行。
+    drives_arm, drives_head = _action_driven_parts(
+        memory.get("action") if isinstance(memory, Mapping) else None
+    )
+    if drives_arm or drives_head:
+        input_head = any(word in normalized_input for word in _HEAD_WORDS)
+        input_arm = any(word in normalized_input for word in _ARM_WORDS)
+        if input_head and drives_arm and not drives_head:
+            return False, "part_mismatch_head"
+        if input_arm and drives_head and not drives_arm:
+            return False, "part_mismatch_arm"
     keywords_raw = memory.get("keywords") if isinstance(memory, Mapping) else None
     # 注意：空字符串 keywords 经 split(",") 会得到 [""]，那是**真值**，会让下面的
     # 反向覆盖规则在本该跳过时照旧触发（0030 的两个红测试就是这么来的）。必须过滤空项。

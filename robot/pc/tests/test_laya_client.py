@@ -1315,3 +1315,86 @@ class TestShortlistRecall(StoreTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPartMismatchGuard(unittest.TestCase):
+    """0039b：部位互斥按**动作实际驱动的关节**判，而不是看关键词里有没有那个字。
+
+    回归场景（实测）：agent 把「抬头」也写进了抬手记忆的 keywords，旧逻辑下
+    「把头抬起来」命中了关键词子串、互斥组又因为记忆里含"头"字而放行，
+    两层守卫同时失效 → 机器人抬手而不是抬头。
+    """
+
+    ARM_ACTION = {
+        "name": "both_arms_raise", "label": "抬起双手", "duration_ms": 900,
+        "keyframes": [
+            {"t": 0, "joints": {"left_arm_lift": 90, "right_arm_lift": 90}},
+            {"t": 900, "joints": {"left_arm_lift": 150, "right_arm_lift": 150}},
+        ],
+    }
+    HEAD_ACTION = {
+        "name": "head_up", "label": "抬头", "duration_ms": 800,
+        "keyframes": [
+            {"t": 0, "joints": {"head_lift": 90}},
+            {"t": 800, "joints": {"head_lift": 145}},
+        ],
+    }
+    ARM_MEMORY = {
+        "title": "抬抬手",
+        "keywords": "抬手,举手,抬手臂,抬胳膊,抬头,举起手来",  # 故意含「抬头」
+        "reply_text": "好，我把手抬起来",
+        "action": ARM_ACTION,
+    }
+    HEAD_MEMORY = {
+        "title": "把头抬起来",
+        "keywords": "抬头,仰头,抬起头,把头抬起来",
+        "reply_text": "好，我把头抬起来",
+        "action": HEAD_ACTION,
+    }
+
+    def test_head_request_rejected_by_arm_memory(self):
+        passed, reason = judge_hit("把头抬起来", self.ARM_MEMORY)
+        self.assertFalse(passed)
+        self.assertEqual(reason, "part_mismatch_head")
+
+    def test_head_request_passes_head_memory(self):
+        passed, reason = judge_hit("把头抬起来", self.HEAD_MEMORY)
+        self.assertTrue(passed)
+        self.assertEqual(reason, "keyword_substring")
+
+    def test_arm_request_rejected_by_head_memory(self):
+        passed, reason = judge_hit("抬抬手", self.HEAD_MEMORY)
+        self.assertFalse(passed)
+        self.assertEqual(reason, "part_mismatch_arm")
+
+    def test_arm_request_passes_arm_memory(self):
+        passed, reason = judge_hit("抬抬手", self.ARM_MEMORY)
+        self.assertTrue(passed)
+        self.assertEqual(reason, "keyword_substring")
+
+    def test_wave_drives_both_parts_so_head_request_allowed(self):
+        wave = {"name": "wave", "keyframes": [{"t": 0, "joints": {"right_arm_lift": 90, "head_lift": 45}}]}
+        memory = {"title": "挥挥手", "keywords": "挥手,招手", "reply_text": "好", "action": wave}
+        passed, reason = judge_hit("把头抬起来", memory)
+        # 挥手同时驱动头与手臂 → **部位守卫不该触发**（reason 不能是 part_mismatch_*）。
+        # 注意：这条记忆仍可能被更早的互斥组以"方向/部位不符"拦下，那是另一条正确规则，
+        # 所以这里只断言「不是部位否决」，不断言最终放行。
+        self.assertNotIn(reason, ("part_mismatch_head", "part_mismatch_arm"))
+
+    def test_action_as_json_string_is_parsed(self):
+        memory = dict(self.ARM_MEMORY)
+        memory["action"] = json.dumps(self.ARM_ACTION, ensure_ascii=False)
+        passed, reason = judge_hit("把头抬起来", memory)
+        self.assertFalse(passed)
+        self.assertEqual(reason, "part_mismatch_head")
+
+    def test_unknown_action_structure_does_not_reject(self):
+        memory = dict(self.ARM_MEMORY)
+        memory["action"] = {"name": "mystery"}
+        passed, _ = judge_hit("把头抬起来", memory)
+        self.assertTrue(passed)  # 认不出关节就不做部位否决，避免误伤
+
+    def test_memory_without_action_unaffected(self):
+        memory = {"title": "抬抬手", "keywords": "抬手,举手", "reply_text": "好"}
+        passed, _ = judge_hit("抬抬手", memory)
+        self.assertTrue(passed)
