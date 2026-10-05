@@ -1282,5 +1282,120 @@ class TestPersona(PipelineTestCase):
         self.assertEqual(self.store.get_persona()["revision"], 0)
 
 
+# ---- 0042b：idle 上下文压缩 ---------------------------------------------------
+
+class CompressReply(FakeReply):
+    """0042b：带 summarize_context 的 FakeReply（记录调用，返回预置摘要或抛错）。"""
+
+    def __init__(self, text: str = "好的呀", summary: str = "合并后的摘要",
+                 error: Exception | None = None) -> None:
+        super().__init__(text=text)
+        self.summary = summary
+        self.error = error
+        self.summarize_calls: list[dict] = []
+
+    def summarize_context(self, previous_summary, turns, *, max_chars=300):
+        self.summarize_calls.append(
+            {"previous_summary": previous_summary, "turns": list(turns), "max_chars": max_chars}
+        )
+        if self.error is not None:
+            raise self.error
+        return self.summary
+
+
+class TestIdleContextCompress(PipelineTestCase):
+    def seed_turns(self, count: int) -> None:
+        for i in range(1, count + 1):
+            self.store.append_turn("user" if i % 2 else "assistant", f"第{i}句")
+
+    def backdate_all_turns(self, seconds_ago: float) -> None:
+        """把全部 conversation 的 ts 回拨到 now - seconds_ago（append_turn 只写真实
+        当前时间；人格进化的「30 分钟没对话」闸门看最新一条，必须整体回拨）。"""
+        ts = datetime.fromtimestamp(time.time() - seconds_ago).isoformat(timespec="seconds")
+        conn = sqlite3.connect(self.store.db_path)
+        try:
+            conn.execute("UPDATE conversation SET ts = ?", (ts,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_below_min_turns_skips_llm_and_keeps_summary(self):
+        # 未覆盖轮次 9 条（17 - keep_recent 8 < 10）→ 不调 summarize_context，摘要/covered_until 不动
+        self.seed_turns(17)
+        reply = CompressReply()
+        result = self.pipeline(reply=reply).maybe_run_idle(now=time.time())
+        self.assertEqual(reply.summarize_calls, [])
+        data = self.store.get_context_summary()
+        self.assertEqual(data["summary"], "")
+        self.assertEqual(data["covered_until"], 0)
+        self.assertEqual(result["context_compressed"], False)
+        self.assertEqual(result["summary_revision_turns"], 0)
+
+    def test_compress_writes_summary_and_advances_covered_until(self):
+        # 未覆盖 10 条（18 - 8）→ 达到默认 min_turns：调用一次，摘要写入且 covered_until 前进
+        self.seed_turns(18)
+        reply = CompressReply(summary="用户聊了 18 句话")
+        result = self.pipeline(reply=reply).maybe_run_idle(now=time.time())
+        self.assertEqual(len(reply.summarize_calls), 1)
+        self.assertEqual(len(reply.summarize_calls[0]["turns"]), 10)
+        self.assertEqual(reply.summarize_calls[0]["previous_summary"], "")
+        self.assertEqual(reply.summarize_calls[0]["max_chars"], 300)  # 默认配置
+        data = self.store.get_context_summary()
+        self.assertEqual(data["summary"], "用户聊了 18 句话")
+        self.assertEqual(data["covered_until"], 10)  # 被纳入的最大轮次 id（1..10）
+        self.assertEqual(result["context_compressed"], True)
+        self.assertEqual(result["summary_revision_turns"], 10)
+
+    def test_second_tick_does_not_recompress_same_batch(self):
+        # covered_until 前进后 turns_before 变空 → 同一批轮次不会被重复压缩
+        self.seed_turns(18)
+        reply = CompressReply(summary="合并后的摘要")
+        pipeline = self.pipeline(reply=reply)
+        pipeline.maybe_run_idle(now=time.time())
+        self.assertEqual(len(reply.summarize_calls), 1)
+        second = pipeline.maybe_run_idle(now=time.time() + 700)  # 下一个 idle 周期
+        self.assertEqual(len(reply.summarize_calls), 1)
+        self.assertEqual(second["context_compressed"], False)
+        self.assertEqual(self.store.get_context_summary()["covered_until"], 10)
+
+    def test_empty_summary_keeps_old_and_covered_until_unchanged(self):
+        # LLM 返回空白 → 摘要不变、covered_until 不动
+        self.store.set_context_summary("旧摘要", covered_until=0)
+        self.seed_turns(18)
+        reply = CompressReply(summary="   ")
+        result = self.pipeline(reply=reply).maybe_run_idle(now=time.time())
+        self.assertEqual(len(reply.summarize_calls), 1)
+        data = self.store.get_context_summary()
+        self.assertEqual(data["summary"], "旧摘要")
+        self.assertEqual(data["covered_until"], 0)
+        self.assertEqual(result["context_compressed"], False)
+
+    def test_disabled_config_skips_compression(self):
+        self.seed_turns(18)
+        reply = CompressReply()
+        result = self.pipeline(
+            reply=reply, config={"memory": {"context_summary_enabled": False}}
+        ).maybe_run_idle(now=time.time())
+        self.assertEqual(reply.summarize_calls, [])
+        self.assertEqual(result["context_compressed"], False)
+        self.assertEqual(self.store.get_context_summary()["summary"], "")
+
+    def test_compress_failure_does_not_block_organize_or_persona(self):
+        # 压缩抛异常 → 被吞掉；organize 与人格进化仍被触发，主链路照常可用
+        self.seed_turns(18)
+        self.backdate_all_turns(seconds_ago=31 * 60)
+        reply = CompressReply(error=RuntimeError("摘要 LLM 炸了"))
+        agent = FakeAgent()
+        persona_llm = FakePersonaLLM(chunks=["改进后的人格"])
+        pipeline = self.pipeline(agent=agent, reply=reply, persona_llm=persona_llm)
+        result = pipeline.maybe_run_idle(now=time.time())  # 不抛
+        self.assertEqual(result["context_compressed"], False)
+        self.assertEqual(self.store.get_context_summary()["covered_until"], 0)
+        self.assertEqual(len(agent.organize_calls), 1)
+        self.assertEqual(len(persona_llm.prompts), 1)
+        again = pipeline.process("你好")
+        self.assertEqual(again.package["type"], "reply.package")
+
+
 if __name__ == "__main__":
     unittest.main()

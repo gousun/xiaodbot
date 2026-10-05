@@ -254,6 +254,8 @@ class ReplyGenerator:
         self._client = client
         self._config = config
         self._client_factory = client_factory
+        # 0042b：上下文摘要专用客户端（与回复客户端解耦，见 _ensure_summarizer）
+        self._summarizer: Any = None
 
     def _ensure_client(self) -> Any:
         if self._client is None:
@@ -342,6 +344,50 @@ class ReplyGenerator:
             log.warning("LLM reply was empty, falling back")
             return _fallback_text(memory), True
         return text, False
+
+    # --- 0042b：idle 上下文压缩（滚动摘要的增量合并） -------------------------
+
+    def _ensure_summarizer(self) -> Any:
+        """摘要用的普通 LLM（thinking 关闭）。构造时注入了 client（测试替身）就
+        直接复用；否则按 llm 配置自建一个**专用**客户端——不复用回复客户端，
+        以免把「没有相关记忆时承认」的回复规则带进摘要任务。"""
+        if self._client is not None:
+            return self._client
+        if self._summarizer is None:
+            cfg = load_reply_config(self._config)
+            self._summarizer = CloudLLM(
+                base_url=cfg["base_url"],
+                api_key=cfg["api_key"],
+                model=cfg["model"],
+                temperature=0.3,
+                max_tokens=None,
+                system_prompt="你是对话摘要器，只输出摘要正文本身，不要解释、不要 Markdown。",
+                thinking="disabled",  # 摘要是 idle 期一次性短任务，绝不开思考
+                timeout=cfg["timeout"],
+            )
+        return self._summarizer
+
+    def summarize_context(self, previous_summary: str, turns: Sequence[Mapping[str, Any]], *,
+                          max_chars: int = 300, _client: Any = None) -> str:
+        """把对话增量合并进已有摘要，返回纯文本摘要；**绝不抛**。
+
+        ``turns`` 是 ``[{"role": "user"|"assistant", "content": str}, ...]``
+        （时间正序），每条 content 截断到 120 字。普通 LLM（thinking 关闭）只发
+        一次请求；``turns`` 为空不调模型；LLM 失败/超时/空结果一律返回 ""，
+        由调用方保持原摘要不动。``_client`` 为测试注入点（与
+        :func:`judge_same_intent` 同款约定）。"""
+        if not isinstance(turns, (list, tuple)) or not turns:
+            return ""
+        prompt = build_summary_prompt(previous_summary, turns, max_chars=max_chars)
+        client = _client
+        if client is None:
+            client = self._ensure_summarizer()
+        try:
+            raw = _run_async_sync(lambda: _collect_stream(client, prompt))
+        except Exception as exc:  # noqa: BLE001 - 失败/超时 → 空串，绝不抛
+            log.warning("context summarization failed, keeping previous summary: %s", exc)
+            return ""
+        return clean_reply(str(raw or ""))
 
 
 def _fallback_text(memory: Mapping[str, Any] | None) -> str:
@@ -457,3 +503,36 @@ def judge_same_intent(
         if 0 <= index < len(candidates):
             return {"index": index, "raw": head}
     return {"index": None, "raw": head}
+
+
+# --- 0042b：idle 上下文压缩（summarize_context 的纯 prompt 构造） -------------
+
+_SUMMARY_TURN_MAX_CHARS = 120  # 新增对话每条截断长度（简报 §A）
+
+
+def build_summary_prompt(previous_summary: Any, turns: Sequence[Mapping[str, Any]], *,
+                         max_chars: int = 300) -> str:
+    """摘要合并 prompt（纯函数，便于测试断言）：合并要求（含 ``max_chars`` 上限
+    与「只输出摘要正文」约束）+ 已有摘要（空则标「暂无」）+ 新增对话
+    （每条截断到 120 字；非 user/assistant 或空内容的行跳过）。"""
+    old = _clean_str(previous_summary)
+    lines = [
+        "把下面的对话增量合并进已有摘要。要求："
+        f"不超过 {max_chars} 个汉字；保留人物、偏好、约定过的动作、未完成事项；"
+        "不要复述寒暄；只输出摘要正文，不要解释、不要 Markdown。",
+        f"已有摘要：{old or '（暂无）'}",
+        "新增对话：",
+    ]
+    for turn in turns or []:
+        if not isinstance(turn, Mapping):
+            continue
+        role = turn.get("role")
+        content = turn.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            continue
+        content = content.strip()
+        if not content:
+            continue
+        speaker = "用户" if role == "user" else "机器人"
+        lines.append(f"{speaker}说：{content[:_SUMMARY_TURN_MAX_CHARS]}")
+    return "\n".join(lines)

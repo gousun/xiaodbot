@@ -105,6 +105,12 @@ def _normalize_config(raw: Mapping[str, Any] | None) -> dict:
     # 强制走 LLM 精排（= Laya 初筛 + LLM 决断）。将来换到有区分度的编码器时调低即可恢复捷径。
     memory.setdefault("semantic_hit_score", 1.01)
     memory.setdefault("semantic_min_score", 0.45)
+    # 0042b：idle 上下文压缩（滚动摘要）——开关、最少未覆盖轮数、摘要长度上限、
+    # 近期窗口（最近 keep_recent 条不参与压缩，天然保护刚聊过的内容）
+    memory.setdefault("context_summary_enabled", True)
+    memory.setdefault("context_compress_min_turns", 10)
+    memory.setdefault("context_summary_max_chars", 300)
+    memory.setdefault("context_recent_keep", 8)
     # 0040 回复优先：MISS 时普通 LLM 秒回（实测 1.4~2.0s，满足 ≤3s 目标），
     # agent 转后台补动作并经 /api/pending_actions 补发（动作可以延迟）。
     # 代码里**默认 false**（保持既有同步行为，避免影响既有测试与旧部署）；
@@ -711,7 +717,10 @@ class ProcessingPipeline:
 
     def maybe_run_idle(self, now: Any = None) -> dict | None:
         """§6 空闲整理：到点（agent.idle_interval_sec，最短 60、默认 600，0021 统一夹取）才调 organize。
-        0043：organize 之后顺带尝试人格 idle 进化（各自独立、互不阻塞、异常互不影响）。"""
+        0043：organize 之后顺带尝试人格 idle 进化；0042b：再顺带尝试上下文压缩。
+        三者并列、互不阻塞，任一步失败不影响其它步与返回值；返回值在 organize
+        结果上追加 ``context_compressed``（本次是否写入了新摘要）与
+        ``summary_revision_turns``（本次纳入摘要的轮次数，未压缩为 0）。"""
         if now is None:
             now = self._clock()
         now_iso = _to_iso(now)
@@ -725,7 +734,80 @@ class ProcessingPipeline:
             self._maybe_evolve_persona(now_iso)
         except Exception:  # noqa: BLE001 - 进化是锦上添花，任何失败都保持原样
             log.exception("persona evolution failed (persona kept unchanged)")
+        # 0042b 上下文压缩：同样独立 try/except——压缩失败不影响 organize/人格进化
+        try:
+            summary_flags = self._maybe_compress_context()
+        except Exception:  # noqa: BLE001 - 压缩是锦上添花，任何失败都保持原样
+            log.exception("context compression failed (summary kept unchanged)")
+            summary_flags = {"context_compressed": False, "summary_revision_turns": 0}
+        if isinstance(result, dict):
+            merged = dict(result)
+            merged.update(summary_flags)
+            return merged
         return result
+
+    def _maybe_compress_context(self) -> dict:
+        """0042b：idle 上下文压缩——把「摘要还没覆盖到、又不在最近窗口」的旧对话
+        增量合并进滚动摘要。返回 ``{"context_compressed": bool,
+        "summary_revision_turns": int}``（后者 = 本次纳入摘要的轮次数，0 = 未压缩）。
+
+        任一闸门不过/任一步失败 → 不写库、原摘要与 covered_until 原样保留：
+
+        1. ``memory.context_summary_enabled``（默认 true）为 false → 跳过；
+        2. ``turns_before(covered_until, keep_recent)`` 不足
+           ``memory.context_compress_min_turns``（默认 10）条 → 跳过（不调 LLM）；
+        3. 摘要 LLM 返回空/抛错 → 保持原摘要；
+        4. 写库时 covered_until 推进到本次纳入的最大轮次 id（不推进会重复压缩同一批）。
+        """
+        memory_cfg = self._config.get("memory") or {}
+        if not memory_cfg.get("context_summary_enabled", True):
+            return {"context_compressed": False, "summary_revision_turns": 0}
+        try:
+            data = self._store.get_context_summary()
+            covered_until = int(data.get("covered_until") or 0)
+        except Exception:  # noqa: BLE001
+            log.exception("failed to read context summary for compression")
+            return {"context_compressed": False, "summary_revision_turns": 0}
+        keep_recent = max(0, _cfg_int(memory_cfg, "context_recent_keep", 8))
+        min_turns = max(0, _cfg_int(memory_cfg, "context_compress_min_turns", 10))
+        max_chars = max(1, _cfg_int(memory_cfg, "context_summary_max_chars", 300))
+        try:
+            turns = self._store.turns_before(covered_until, keep_recent)
+        except Exception:  # noqa: BLE001
+            log.exception("failed to read uncovered turns for compression")
+            return {"context_compressed": False, "summary_revision_turns": 0}
+        if len(turns) < min_turns:
+            return {"context_compressed": False, "summary_revision_turns": 0}
+        # store 轮次（role/text）转成摘要器的 {"role", "content"} 形状（与 _recent_history 同款）
+        payload = [
+            {"role": turn.get("role"), "content": turn.get("text")}
+            for turn in turns
+            if isinstance(turn, Mapping) and turn.get("role") in ("user", "assistant")
+        ]
+        if not payload:
+            return {"context_compressed": False, "summary_revision_turns": 0}
+        old_summary = data.get("summary") if isinstance(data, dict) else ""
+        try:
+            new_summary = self._ensure_reply().summarize_context(
+                old_summary if isinstance(old_summary, str) else "",
+                payload,
+                max_chars=max_chars,
+            )
+        except Exception as exc:  # noqa: BLE001 - 摘要失败 → 保持原样
+            log.warning("context summarization failed, keeping old summary: %s", exc)
+            return {"context_compressed": False, "summary_revision_turns": 0}
+        new_summary = str(new_summary or "").strip()
+        if not new_summary:
+            log.info("context summary came back empty, keeping old summary (covered_until=%d)",
+                     covered_until)
+            return {"context_compressed": False, "summary_revision_turns": 0}
+        covered_to = max(int(turn.get("id") or 0) for turn in turns)
+        if covered_to <= covered_until:
+            return {"context_compressed": False, "summary_revision_turns": 0}
+        self._store.set_context_summary(new_summary, covered_to)
+        log.info("context summary compressed: %d turns folded in (covered_until %d -> %d)",
+                 len(payload), covered_until, covered_to)
+        return {"context_compressed": True, "summary_revision_turns": len(payload)}
 
     def _maybe_evolve_persona(self, now_iso: str) -> dict | None:
         """0043：idle 人格进化。任一闸门不过/任一步失败 → 返回 None 且**保持原文**：

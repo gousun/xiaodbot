@@ -530,5 +530,59 @@ class TestPersonaGeneratePath(unittest.TestCase):
                         fake.received[0].index("用户说："))
 
 
+# ---- 0042b：idle 上下文压缩（summarize_context） -----------------------------
+
+from llm_reply import build_summary_prompt  # noqa: E402 - 0042b 新增接口
+
+
+class TestSummarizeContext(unittest.TestCase):
+    TURNS = [
+        {"role": "user", "content": "我叫小明，最喜欢蓝色"},
+        {"role": "assistant", "content": "记住啦，小明！"},
+    ]
+
+    def test_returns_plain_text_summary(self):
+        fake = FakeStreamClient(["小明喜欢蓝色，", "还养了只猫"])
+        gen = ReplyGenerator(client=fake)
+        self.assertEqual(gen.summarize_context("旧摘要", self.TURNS), "小明喜欢蓝色，还养了只猫")
+
+    def test_llm_failure_and_empty_result_return_empty_string(self):
+        # LLM 抛异常（LlmError / 任意异常）→ 返回空串且不抛
+        gen = ReplyGenerator(client=FakeStreamClient(error=LlmError("down")))
+        self.assertEqual(gen.summarize_context("旧摘要", self.TURNS), "")
+        gen = ReplyGenerator(client=FakeStreamClient(error=RuntimeError("炸了")))
+        self.assertEqual(gen.summarize_context("旧摘要", self.TURNS), "")
+        # 空结果同样是空串
+        gen = ReplyGenerator(client=FakeStreamClient(["   "]))
+        self.assertEqual(gen.summarize_context("旧摘要", self.TURNS), "")
+
+    def test_prompt_carries_constraints_previous_summary_and_turns(self):
+        # prompt 要点：max_chars、只输出摘要正文、已有摘要、新增对话（每条截断到 120 字）
+        turns = self.TURNS + [{"role": "user", "content": "长" * 200}]
+        fake = FakeStreamClient(["好"])
+        gen = ReplyGenerator(client=fake)
+        gen.summarize_context("用户喜欢蓝色", turns, max_chars=200)
+        prompt = fake.received[0]
+        self.assertIn("200 个汉字", prompt)
+        self.assertIn("只输出摘要正文", prompt)
+        self.assertIn("不要复述寒暄", prompt)
+        self.assertIn("已有摘要：用户喜欢蓝色", prompt)
+        self.assertIn("用户说：我叫小明，最喜欢蓝色", prompt)
+        self.assertIn("机器人说：记住啦，小明！", prompt)
+        self.assertIn("长" * 120, prompt)      # 每条截断到 120 字
+        self.assertNotIn("长" * 121, prompt)
+
+
+class TestBuildSummaryPrompt(unittest.TestCase):
+    def test_empty_previous_summary_marked_and_junk_rows_skipped(self):
+        prompt = build_summary_prompt(
+            "", [{"role": "user", "content": "你好"}, "junk", {"role": "tool", "content": "x"}]
+        )
+        self.assertIn("已有摘要：（暂无）", prompt)
+        self.assertIn("用户说：你好", prompt)
+        self.assertNotIn("junk", prompt)
+        self.assertNotIn("tool", prompt)
+
+
 if __name__ == "__main__":
     unittest.main()
