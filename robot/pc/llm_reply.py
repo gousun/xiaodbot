@@ -34,7 +34,13 @@ DEFAULT_MODEL = "doubao-seed-2-1-lite-260915"
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_SYSTEM_PROMPT = "你是桌面机器人小 S 的语音大脑，亲切自然。回答简短口语化，通常 50 字以内。"
-MEMORY_RULES = "回答只依据用户消息中给出的【记忆块】，不要编造记忆里没有的信息；没有相关记忆时自然承认并简短回应。"
+MEMORY_RULES = (
+    "回答只依据用户消息中给出的【记忆块】，不要编造记忆里没有的信息；没有相关记忆时自然承认并简短回应。"
+    # 用户明确要求：记忆是"上次怎么答的"的**提示**，不是拿来照搬的模板；动作可以直接复用。
+    "【记忆块】里的「上次回复」只是参考——它说明这件事上次是怎么答的，"
+    "**每次都要用自己的话重新自然地回答，不要原样照抄**（即使用户问法完全相同，也换一种说法，别像复读机）。"
+    "「动作」会被直接复用播放，所以回复要和这个动作一致，但不必描述动作细节。"
+)
 NO_MEMORY_NOTE = "（没有相关记忆）"
 # 0042a：更早对话的滚动摘要（context_summary）注入 prompt 时用的前缀。
 SUMMARY_PREFIX = "以下是更早对话的摘要，作为背景参考（不要复述它）："
@@ -90,6 +96,9 @@ def build_memory_context(memory: Mapping[str, Any]) -> str:
     reply_text = _clean_str(memory.get("reply_text"))
     if reply_text:
         lines.append(f"上次回复：{reply_text}")
+        # 紧跟一条约束，避免模型把它当成要照抄的模板（标签本身保持不变，
+        # 这样既有的 assertIn("上次回复：…") 断言不受影响）。
+        lines.append("（上面这条只是参考，说明上次是怎么答的；请用自己的话重新自然回答，不要照抄）")
     notes = _clean_str(memory.get("notes"))
     if notes:
         lines.append(f"备注：{notes}")
