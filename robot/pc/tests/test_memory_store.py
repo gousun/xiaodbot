@@ -772,5 +772,70 @@ class TestMatchMemoryExact(StoreTestCase):
             pass  # close() 幂等，tearDown 再次调用是安全的
 
 
+# ---- 0042a：context_summary（更早对话的滚动摘要） ---------------------------
+
+class TestContextSummary(StoreTestCase):
+    def test_fresh_db_creates_table_and_survives_reopen(self):
+        # 全新库：建表随 _SCHEMA 一起跑，get 不抛；重开库（CREATE TABLE IF NOT EXISTS）不炸
+        self.assertEqual(
+            self.store.get_context_summary(),
+            {"summary": "", "covered_until": 0, "updated_at": ""},
+        )
+        self.store.close()
+        again = MemoryStore(self.db_path)
+        try:
+            self.assertEqual(
+                again.get_context_summary(),
+                {"summary": "", "covered_until": 0, "updated_at": ""},
+            )
+        finally:
+            again.close()
+
+    def test_empty_store_get_returns_defaults(self):
+        data = self.store.get_context_summary()
+        self.assertEqual(data["summary"], "")
+        self.assertEqual(data["covered_until"], 0)
+        self.assertEqual(data["updated_at"], "")
+
+    def test_set_get_roundtrip(self):
+        written = self.store.set_context_summary("用户喜欢蓝色，养了只猫", 7)
+        self.assertEqual(written["summary"], "用户喜欢蓝色，养了只猫")
+        self.assertEqual(written["covered_until"], 7)
+        self.assertRegex(written["updated_at"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
+        self.assertEqual(self.store.get_context_summary(), written)
+
+    def test_repeated_set_keeps_single_row(self):
+        self.store.set_context_summary("第一版", 1)
+        self.store.set_context_summary("第二版", 2)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM context_summary").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count, 1)  # UPSERT：永远只有 id=1 一行
+        latest = self.store.get_context_summary()
+        self.assertEqual((latest["summary"], latest["covered_until"]), ("第二版", 2))
+
+    def test_turns_before_excludes_covered_and_recent(self):
+        for i in range(1, 11):  # conversation id 1..10
+            self.store.append_turn("user" if i % 2 else "assistant", f"第{i}句")
+        # covered_until=3（id≤3 已进摘要）+ keep_recent=2（最近 9、10 保留）→ 剩 4..8
+        turns = self.store.turns_before(3, 2)
+        self.assertEqual([t["id"] for t in turns], [4, 5, 6, 7, 8])
+        self.assertEqual(turns[0]["text"], "第4句")
+        # 全部覆盖且都在最近窗口内 → 空
+        self.assertEqual(self.store.turns_before(8, 2), [])
+        # keep_recent=0 → 只按 covered_until 过滤
+        self.assertEqual(
+            [t["id"] for t in self.store.turns_before(3, 0)],
+            [4, 5, 6, 7, 8, 9, 10],
+        )
+        # covered_until=0 → 全量减最近窗口
+        self.assertEqual(
+            [t["id"] for t in self.store.turns_before(0, 3)],
+            [1, 2, 3, 4, 5, 6, 7],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

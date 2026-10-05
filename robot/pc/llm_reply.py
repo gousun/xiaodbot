@@ -36,6 +36,8 @@ DEFAULT_TIMEOUT = 60.0
 DEFAULT_SYSTEM_PROMPT = "你是桌面机器人小 S 的语音大脑，亲切自然。回答简短口语化，通常 50 字以内。"
 MEMORY_RULES = "回答只依据用户消息中给出的【记忆块】，不要编造记忆里没有的信息；没有相关记忆时自然承认并简短回应。"
 NO_MEMORY_NOTE = "（没有相关记忆）"
+# 0042a：更早对话的滚动摘要（context_summary）注入 prompt 时用的前缀。
+SUMMARY_PREFIX = "以下是更早对话的摘要，作为背景参考（不要复述它）："
 
 DEFAULT_FALLBACK = "抱歉，这一下我没答上来，等我学一学再回答你。"
 
@@ -119,11 +121,17 @@ def build_messages(
     memory: Mapping[str, Any] | None,
     *,
     history: Sequence[Mapping[str, str]] | None = None,
+    context_summary: str = "",
 ) -> list[dict]:
     """OpenAI-style messages: system (persona + memory rules), optional
-    history, then the user payload.  ``memory=None`` (MISS fallback) keeps a
-    valid message list and tells the model there is no matching memory."""
+    summary system message (0042a，仅 ``context_summary`` 非空时插入，位置在
+    history 之前、不占 history 名额), optional history, then the user payload.
+    ``memory=None`` (MISS fallback) keeps a valid message list and tells the
+    model there is no matching memory."""
     messages: list[dict] = [{"role": "system", "content": f"{DEFAULT_SYSTEM_PROMPT}{MEMORY_RULES}"}]
+    summary = _clean_str(context_summary)
+    if summary:
+        messages.append({"role": "system", "content": f"{SUMMARY_PREFIX}{summary}"})
     for role, content in _history_turns(history):
         messages.append({"role": role, "content": content})
     messages.append({"role": "user", "content": _user_payload(user_text, memory)})
@@ -257,11 +265,16 @@ class ReplyGenerator:
         return self._client
 
     async def generate(self, user_text: str, memory: Mapping[str, Any] | None = None, *,
-                       history: Sequence[Mapping[str, str]] | None = None) -> str:
+                       history: Sequence[Mapping[str, str]] | None = None,
+                       context_summary: str = "") -> str:
         """Stream one reply and return the cleaned text; ``LlmError`` from the
-        client propagates untouched (the caller decides about fallbacks)."""
+        client propagates untouched (the caller decides about fallbacks).
+        ``context_summary``（0042a）非空时作为背景放在 history 之前，不占名额."""
         client = self._ensure_client()
         lines = _fold_history(history)
+        summary = _clean_str(context_summary)
+        if summary:
+            lines.insert(0, f"{SUMMARY_PREFIX}{summary}")
         lines.append(_user_payload(user_text, memory))
         chunks: list[str] = []
         async for delta in client.stream_chat("\n".join(lines)):
@@ -270,18 +283,21 @@ class ReplyGenerator:
         return clean_reply("".join(chunks))
 
     def generate_sync(self, user_text: str, memory: Mapping[str, Any] | None = None, *,
-                      history: Sequence[Mapping[str, str]] | None = None) -> str:
+                      history: Sequence[Mapping[str, str]] | None = None,
+                      context_summary: str = "") -> str:
         """Synchronous wrapper: ``asyncio.run`` when no loop is running, else a
         dedicated worker thread with its own loop (never kills the caller's)."""
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            return asyncio.run(self.generate(user_text, memory=memory, history=history))
+            return asyncio.run(self.generate(user_text, memory=memory, history=history,
+                                             context_summary=context_summary))
         outcome: dict[str, Any] = {}
 
         def _runner() -> None:
             try:
-                outcome["value"] = asyncio.run(self.generate(user_text, memory=memory, history=history))
+                outcome["value"] = asyncio.run(self.generate(user_text, memory=memory, history=history,
+                                                             context_summary=context_summary))
             except BaseException as exc:  # noqa: BLE001 - re-raised on the caller thread
                 outcome["error"] = exc
 
@@ -293,13 +309,15 @@ class ReplyGenerator:
         return outcome["value"]
 
     def generate_with_fallback(self, user_text: str, memory: Mapping[str, Any] | None = None, *,
-                               history: Sequence[Mapping[str, str]] | None = None) -> tuple[str, bool]:
+                               history: Sequence[Mapping[str, str]] | None = None,
+                               context_summary: str = "") -> tuple[str, bool]:
         """Never-fail variant: ``(text, False)`` on success, else
         ``(memory.reply_text or DEFAULT_FALLBACK, True)`` with a WARNING log —
         failures are never silent.  Non-LlmError exceptions still propagate
         (they are bugs, not LLM failures)."""
         try:
-            text = self.generate_sync(user_text, memory=memory, history=history)
+            text = self.generate_sync(user_text, memory=memory, history=history,
+                                      context_summary=context_summary)
         except LlmError as exc:
             log.warning("LLM reply failed, falling back: %s", exc)
             return _fallback_text(memory), True

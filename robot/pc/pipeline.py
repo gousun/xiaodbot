@@ -215,6 +215,8 @@ class ProcessingPipeline:
         # 0040 两段式：阶段 1 包里 action_pending=True，收尾后再派发后台 agent
         action_pending = False
         history_for_agent: list[dict] | None = None
+        # 0042a：更早对话的滚动摘要（空串 = 无摘要），本轮流一次读出，reply 分支共用
+        context_summary = self._ensure_context_summary()
 
         # 0037：确定性匹配优先（第 1 层）；0039：未命中走三层召回的第 2/3 层
         #（Laya 初筛召回 → LLM 精排）。force_agent、开关关闭、need_agent 记忆时跳过。
@@ -255,7 +257,7 @@ class ProcessingPipeline:
             route_reason = recall_reason
             history_arg = history if history is not None else self._recent_history(user_turn_id)
             reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
-                text, memory=memory, history=history_arg
+                text, memory=memory, history=history_arg, context_summary=context_summary
             )
             action = memory.get("action")
             expression = memory.get("expression")
@@ -270,7 +272,7 @@ class ProcessingPipeline:
             policy = str(self._config["laya"].get("unavailable_policy") or "agent")
             if policy == "reply":
                 reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
-                    text, memory=None, history=history
+                    text, memory=None, history=history, context_summary=context_summary
                 )
             else:
                 used_agent = True
@@ -298,7 +300,7 @@ class ProcessingPipeline:
                 outcome = "hit"
                 history_arg = history if history is not None else self._recent_history(user_turn_id)
                 reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
-                    text, memory=memory, history=history_arg
+                    text, memory=memory, history=history_arg, context_summary=context_summary
                 )
                 action = (memory or {}).get("action")
                 expression = (memory or {}).get("expression")
@@ -322,7 +324,7 @@ class ProcessingPipeline:
                 used_agent = False
                 history_arg = history if history is not None else self._recent_history(user_turn_id)
                 reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
-                    text, memory=None, history=history_arg
+                    text, memory=None, history=history_arg, context_summary=context_summary
                 )
             elif self._config["pipeline"].get("reply_first", False):
                 # 0040 回复优先：先同步秒回（唯一阻塞调用，目标 ≤3s），agent 转后台
@@ -330,7 +332,7 @@ class ProcessingPipeline:
                 history_arg = history if history is not None else self._recent_history(user_turn_id)
                 history_for_agent = history_arg
                 reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
-                    text, memory=None, history=history_arg
+                    text, memory=None, history=history_arg, context_summary=context_summary
                 )
                 route_reason = "miss_reply_first"
                 used_agent = False
@@ -591,6 +593,17 @@ class ProcessingPipeline:
             if turn.get("id") != exclude_turn_id and turn.get("role") in ("user", "assistant")
         ]
         return mapped[-turns_n:] if mapped else None
+
+    def _ensure_context_summary(self) -> str:
+        """0042a：读更早对话的滚动摘要给 reply 当背景；空/异常一律返回 ""
+        （绝不抛，摘要只是锦上添花，不许影响主链路）。"""
+        try:
+            data = self._store.get_context_summary()
+        except Exception:  # noqa: BLE001
+            log.exception("failed to read context summary")
+            return ""
+        summary = data.get("summary") if isinstance(data, dict) else None
+        return summary if isinstance(summary, str) else ""
 
     # --- idle organizing ----------------------------------------------------------
 

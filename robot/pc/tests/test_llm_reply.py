@@ -407,5 +407,58 @@ class TestJudgeSameIntent(unittest.TestCase):
         self.assertIsNone(result["index"])  # 编号超出候选范围 → 判不出
 
 
+# ---- 0042a：更早对话的滚动摘要（context_summary）进 prompt ------------------
+
+class TestBuildContextSummary(unittest.TestCase):
+    HISTORY = [
+        {"role": "user", "content": "你好"},
+        {"role": "assistant", "content": "嗨"},
+    ]
+
+    def test_nonempty_summary_inserts_system_message_before_history(self):
+        messages = build_messages(
+            "再来一次", None, history=self.HISTORY, context_summary="用户喜欢蓝色，养了只猫"
+        )
+        # 人设 system → 摘要 system → history → user；摘要在 history 之前
+        self.assertEqual(
+            [m["role"] for m in messages],
+            ["system", "system", "user", "assistant", "user"],
+        )
+        self.assertIn("用户喜欢蓝色，养了只猫", messages[1]["content"])
+        self.assertIn("摘要", messages[1]["content"])
+        self.assertIn("不要复述", messages[1]["content"])
+
+    def test_empty_summary_not_inserted(self):
+        messages = build_messages("你好", None, history=self.HISTORY, context_summary="")
+        self.assertEqual([m["role"] for m in messages], ["system", "user", "assistant", "user"])
+        self.assertEqual(messages, build_messages("你好", None, history=self.HISTORY))  # 默认参数一致
+
+    def test_summary_does_not_displace_history_turns(self):
+        history = [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"第{i}句"}
+            for i in range(8)
+        ]
+        messages = build_messages("新输入", None, history=history, context_summary="旧摘要")
+        history_part = messages[2:-1]
+        self.assertEqual(len(history_part), 8)  # 摘要不占 history 名额：8 条仍是 8 条
+        self.assertEqual([m["content"] for m in history_part], [f"第{i}句" for i in range(8)])
+        self.assertEqual([m["role"] for m in messages[:2]], ["system", "system"])
+
+    def test_generate_payload_carries_summary_before_history(self):
+        fake = FakeStreamClient(["好"])
+        gen = ReplyGenerator(client=fake)
+        self.assertEqual(
+            asyncio.run(
+                gen.generate("新输入", history=self.HISTORY, context_summary="旧摘要内容")
+            ),
+            "好",
+        )
+        payload = fake.received[0]
+        self.assertIn("旧摘要内容", payload)
+        self.assertIn("不要复述", payload)
+        # 摘要出现在 history（用户说：你好）之前
+        self.assertLess(payload.index("旧摘要内容"), payload.index("用户说：你好"))
+
+
 if __name__ == "__main__":
     unittest.main()

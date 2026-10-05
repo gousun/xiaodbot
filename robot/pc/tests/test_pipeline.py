@@ -107,8 +107,10 @@ class FakeReply:
         self.fell_back = fell_back
         self.calls: list[dict] = []
 
-    def generate_with_fallback(self, user_text, memory=None, *, history=None):
-        self.calls.append({"user_text": user_text, "memory": memory, "history": history})
+    # 0042a：pipeline 现在总是传 context_summary，假件必须收下并记录（默认 "" 不影响既有断言）
+    def generate_with_fallback(self, user_text, memory=None, *, history=None, context_summary=""):
+        self.calls.append({"user_text": user_text, "memory": memory, "history": history,
+                           "context_summary": context_summary})
         return (self.text, self.fell_back)
 
 
@@ -1130,6 +1132,31 @@ class TestReplyFirst(PipelineTestCase):
         self.assertEqual(call["context"],
                          {"spoken_reply": "先聊着", "reply_first": True})
         self.assertEqual(call["user_text"], "讲个笑话")
+
+
+# ---- 0042a：滚动对话摘要注入 reply ------------------------------------------
+
+class TestContextSummaryPassing(PipelineTestCase):
+    def test_reply_receives_summary_from_store(self):
+        # HIT 分支：reply 收到的 context_summary 等于库里摘要
+        self.store.set_context_summary("用户喜欢蓝色，养了只猫", covered_until=3)
+        reply = FakeReply()
+        result = self.pipeline(laya=FakeLaya(route_result=hit_route()), reply=reply).process("你好")
+        self.assertTrue(result.hit)
+        self.assertEqual(len(reply.calls), 1)
+        self.assertEqual(reply.calls[0]["context_summary"], "用户喜欢蓝色，养了只猫")
+
+    def test_reply_first_gets_empty_summary_when_store_empty(self):
+        # 库里无摘要 → 传空串（reply_first 秒回路径同样带上）
+        reply = FakeReply(text="先聊着")
+        result = self.pipeline(
+            laya=FakeLaya(route_result=miss_route()),
+            reply=reply,
+            config={"pipeline": {"reply_first": True, "action_wait_ms": 5000}},
+        ).process("讲个笑话")
+        self.assertEqual(result.route_reason, "miss_reply_first")
+        self.assertEqual(len(reply.calls), 1)
+        self.assertEqual(reply.calls[0]["context_summary"], "")
 
 
 if __name__ == "__main__":

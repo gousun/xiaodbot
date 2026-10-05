@@ -10,7 +10,10 @@ agent (§6) and the UI (§9):
   :mod:`expression_model` expression (``expression`` column, 0012a);
 * ``hit_log`` / ``agent_job`` — routing audit trail and agent run history;
 * ``conversation`` — recent dialogue turns (user/assistant) so the LLM and
-  the agent can carry context (0012a).
+  the agent can carry context (0012a);
+* ``context_summary`` — rolling summary of the conversation OLDER than the
+  recent-turns window, injected into reply prompts as background (0042a);
+  always at most one row (``id = 1``).
 
 Legacy databases: missing ``memory.expression`` columns are added
 automatically on open (``PRAGMA table_info`` + ``ALTER TABLE``), so old
@@ -88,6 +91,12 @@ CREATE TABLE IF NOT EXISTS conversation (
   text TEXT NOT NULL,
   memory_id INTEGER,
   outcome TEXT
+);
+CREATE TABLE IF NOT EXISTS context_summary (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  summary TEXT NOT NULL DEFAULT '',
+  covered_until INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_memory_index_path ON memory(index_path);
 CREATE INDEX IF NOT EXISTS idx_index_node_parent ON index_node(parent_path);
@@ -935,6 +944,71 @@ class MemoryStore:
         with self._lock:
             row = self._conn.execute("SELECT COUNT(*) AS n FROM conversation").fetchone()
         return int(row["n"])
+
+    # --- context summary (0042a：更早对话的滚动摘要，注入 reply prompt 用) ----
+
+    def get_context_summary(self) -> dict[str, Any]:
+        """读滚动对话摘要；无记录返回 ``{"summary": "", "covered_until": 0,
+        "updated_at": ""}``。表里永远最多一行（id=1）。"""
+        self._check_open()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT summary, covered_until, updated_at FROM context_summary WHERE id = 1"
+            ).fetchone()
+        if row is None:
+            return {"summary": "", "covered_until": 0, "updated_at": ""}
+        return {
+            "summary": row["summary"],
+            "covered_until": int(row["covered_until"]),
+            "updated_at": row["updated_at"],
+        }
+
+    def set_context_summary(self, summary: str, covered_until: int) -> dict[str, Any]:
+        """写入滚动对话摘要（UPSERT 到 id=1，永远只有一行）；返回写入后的 dict。
+
+        ``covered_until`` 是「已摘要覆盖到的最后一条 conversation id」，旧对话
+        压缩（idle 压缩）据此判断还有哪些没进摘要。"""
+        self._check_open()
+        if not isinstance(summary, str):
+            raise ValueError("summary must be a string")
+        try:
+            covered = int(covered_until)
+        except (TypeError, ValueError):
+            raise ValueError(f"covered_until must be an integer, got {covered_until!r}") from None
+        now = _now()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE context_summary SET summary = ?, covered_until = ?, updated_at = ?"
+                " WHERE id = 1",
+                (summary, covered, now),
+            )
+            if cur.rowcount == 0:
+                self._conn.execute(
+                    "INSERT INTO context_summary (id, summary, covered_until, updated_at)"
+                    " VALUES (1, ?, ?, ?)",
+                    (summary, covered, now),
+                )
+            self._conn.commit()
+        return {"summary": summary, "covered_until": covered, "updated_at": now}
+
+    def turns_before(self, covered_until: int, keep_recent: int) -> list[dict[str, Any]]:
+        """返回 ``id > covered_until`` 且**不在最近 ``keep_recent`` 条之内**的
+        对话，按 id 正序——即「摘要还没覆盖到、又不属于最近窗口」的旧对话，
+        交给摘要器。保留集合先取最近 keep_recent 条的 id 再排除（不依赖 id 连续）。"""
+        self._check_open()
+        covered = max(0, int(covered_until))
+        keep = max(0, int(keep_recent))
+        with self._lock:
+            keep_ids = {
+                row["id"]
+                for row in self._conn.execute(
+                    "SELECT id FROM conversation ORDER BY id DESC LIMIT ?", (keep,)
+                ).fetchall()
+            }
+            rows = self._conn.execute(
+                "SELECT * FROM conversation WHERE id > ? ORDER BY id ASC", (covered,)
+            ).fetchall()
+        return [_row_to_dict(row) for row in rows if row["id"] not in keep_ids]
 
     def stats(self) -> dict[str, int]:
         self._check_open()
