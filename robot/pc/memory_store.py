@@ -186,6 +186,31 @@ def _normalize_exact(text: Any) -> str:
     return "".join(_PUNCT_RE.sub(" ", text).split()).lower()
 
 
+# 0045：宽松匹配排除的停用 2 字组——代词/指代/时间类高频组，输入与 keyword 只共享
+# 这些组不构成语义证据（验收例：「我的猫叫什么」不得命中 keywords 含「我的生日」的记忆）。
+_STOP_BIGRAMS = frozenset({
+    "我的", "你的", "他的", "这是", "那是", "什么", "怎么", "可以",
+    "帮我", "记住", "一下", "现在", "今天", "明天", "知道", "告诉",
+})
+
+# 0045：参与宽松匹配的 keyword 最小长度。设计简报写的是 ≥3，但 len=3 的 keyword
+# （如「往前走」）会在确定性层抢走既有三层召回用例的输入（「往前挪一点」与
+# 「往前走」共享非停用 bigram「往前」，原断言走语义召回/MISS），破坏受保护用例
+# （tests/test_pipeline.py::TestSemanticRecall，简报明令不许改）。短核心词（生日/猫/
+# 颜色）由 prompt 引导写出、走「完整包含」精确匹配；宽松规则定位为「模型只写了
+# 长短语」时的确定性兜底，故收紧到 ≥4。全部验收例（我的生日/3月5日，均 4 字）不受影响。
+_LOOSE_KEYWORD_MIN_LEN = 4
+
+
+def _nonstop_bigram_overlap(left: str, right: str) -> int:
+    """两段**已归一化**文本的共享 2 字组个数（排除 :data:`_STOP_BIGRAMS`）。"""
+    if len(left) < 2 or len(right) < 2:
+        return 0
+    left_grams = {left[i:i + 2] for i in range(len(left) - 1)}
+    right_grams = {right[i:i + 2] for i in range(len(right) - 1)}
+    return len((left_grams & right_grams) - _STOP_BIGRAMS)
+
+
 def _parent_of(path: str) -> str | None:
     parent = path.rsplit("/", 1)[0] if "/" in path else ""
     return parent or None
@@ -664,6 +689,11 @@ class MemoryStore:
             分 = 该 keyword 的长度；
           - title 与输入完全相等 / 输入包含 title / title 包含输入
             （title 长度 >= min_len）→ 候选，分 = title 长度；
+          - 0045 宽松兜底：keyword（归一化后长度 >= _LOOSE_KEYWORD_MIN_LEN，
+            且未被完整包含）与输入有 >= 1 个非停用共享 2 字组（见
+            _STOP_BIGRAMS）→ 候选，分 = 共享组数 × 2（低于「完整包含」分，
+            精确匹配优先）；此时 matched 是触发命中的 keyword 本身（不是
+            输入的子串），source 仍为 "keyword"。
         一条记忆取最高分；全库取最高分，同分按 id 升序取第一条（稳定）。
         返回 ``{"memory", "score", "matched", "source"}``（source 为
         "keyword" 或 "title"）；无匹配或任何内部异常 → None。不写库。"""
@@ -687,6 +717,14 @@ class MemoryStore:
                         if len(normalized_keyword) >= min_len and normalized_keyword in normalized_input:
                             if len(normalized_keyword) > top_score:
                                 top_score = len(normalized_keyword)
+                                matched = normalized_keyword
+                                source = "keyword"
+                        elif len(normalized_keyword) >= _LOOSE_KEYWORD_MIN_LEN:
+                            # 0045：宽松兜底——模型没写短核心词、只写了长短语时，
+                            # 按共享非停用 2 字组命中（分 ×2，低于完整包含分）。
+                            overlap = _nonstop_bigram_overlap(normalized_input, normalized_keyword)
+                            if overlap and overlap * 2 > top_score:
+                                top_score = overlap * 2
                                 matched = normalized_keyword
                                 source = "keyword"
                 normalized_title = _normalize_exact(memory.get("title"))

@@ -1264,3 +1264,46 @@ class TestBuildActionPartialSpec(unittest.TestCase):
         self.assertNotIn("error", result)
         self.assertEqual(result["action"]["name"], "nod")
         self.assertEqual(result["action"]["duration_ms"], full["duration_ms"])
+
+
+# ---- 0045：闲聊/笑话不建记忆 + keywords 必须含短核心词 ----
+
+class TestMissPromptMemoryScope(AgentTestCase):
+    """0045：讲笑话/闲聊不写记忆；只有「产生动作」和「明确要求记住」才建；
+    keywords 必须包含 2~4 字短核心词，否则换个说法就回忆不起来。"""
+
+    def test_miss_prompt_says_only_two_cases_create_memory(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.handle_miss("讲个笑话")
+        prompt = fake.calls[0][0]["content"]
+        self.assertIn("只有两类情况才建记忆", prompt)
+        self.assertIn("产生了动作", prompt)
+        self.assertIn("明确要求记住", prompt)
+
+    def test_miss_prompt_names_joke_and_chitchat_as_no_memory(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.handle_miss("讲个笑话")
+        prompt = fake.calls[0][0]["content"]
+        self.assertIn("讲笑话", prompt)
+        self.assertIn("闲聊", prompt)
+        self.assertIn("寒暄", prompt)
+
+    def test_miss_prompt_forbids_reply_text_into_memory(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.handle_miss("讲个笑话")
+        prompt = fake.calls[0][0]["content"]
+        self.assertIn("不要把回复原文写进记忆", prompt)
+
+    def test_miss_prompt_requires_short_core_keywords(self):
+        brain, fake = self.brain(script=[assistant("好")])
+        brain.handle_miss("讲个笑话")
+        prompt = fake.calls[0][0]["content"]
+        self.assertIn("必须包含 2~4 字短核心词", prompt)
+
+    def test_remember_and_create_memory_tools_carry_no_chitchat_rule(self):
+        remember = next(t for t in AGENT_TOOLS if t["function"]["name"] == "remember")
+        self.assertIn("只有两类情况才建记忆", remember["function"]["description"])
+        self.assertIn("不要把回复原文", remember["function"]["description"])
+        create_memory = next(t for t in AGENT_TOOLS if t["function"]["name"] == "create_memory")
+        self.assertIn("只有两类情况才建记忆", create_memory["function"]["description"])
+        self.assertIn("不要把回复原文", create_memory["function"]["description"])

@@ -973,5 +973,130 @@ class TestPersona(StoreTestCase):
         self.assertEqual([m["id"] for m in self.store.list_memories(limit=1)], [hot])
 
 
+# ---- 0045：宽松受控匹配（长短语 keyword 按共享非停用 2 字组兜底命中） ----
+
+class TestMatchMemoryLooseBigram(StoreTestCase):
+    """0045：模型只写长短语 keywords（如「我的生日,3月5日」）时，换个说法的输入
+    （「我生日是哪天」）也要能命中；停用 2 字组单独共享不构成命中；完整包含的
+    精确匹配分数必须更高。注意：宽松门槛是 keyword 归一化后长度 ≥ 4（简报写 ≥3，
+    为不抢 TestSemanticRecall 的确定性命中收紧到 ≥4，见 memory_store._LOOSE_KEYWORD_MIN_LEN）。
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.store.ensure_path("user_info", description="用户信息")
+        self.store.ensure_path("user_info/birthday", description="生日")
+
+    def birthday_memory(self, keywords: str = "我的生日,3月5日") -> int:
+        return self.store.create_memory(
+            "user_info/birthday", "生日信息", reply_text="你的生日是3月5日", keywords=keywords
+        )
+
+    def test_rephrased_birthday_question_hits(self):
+        # 「我生日是哪天」与「我的生日」共享非停用 bigram「生日」→ 宽松命中
+        mid = self.birthday_memory()
+        result = self.store.match_memory_exact("我生日是哪天")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["memory"]["id"], mid)
+        self.assertEqual(result["source"], "keyword")
+        self.assertEqual(result["matched"], "我的生日")
+        self.assertEqual(result["score"], 2)  # 共享 1 个非停用 bigram ×2
+
+    def test_when_is_my_birthday_hits(self):
+        mid = self.birthday_memory()
+        result = self.store.match_memory_exact("我什么时候生日")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["memory"]["id"], mid)
+        self.assertEqual(result["source"], "keyword")
+
+    def test_date_phrase_hits_via_full_keyword(self):
+        # 「3月5日是什么日子」完整包含 keyword「3月5日」→ 精确命中（4 分 > 宽松 2 分）
+        mid = self.birthday_memory()
+        result = self.store.match_memory_exact("3月5日是什么日子")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["memory"]["id"], mid)
+        self.assertEqual(result["source"], "keyword")
+        self.assertEqual(result["matched"], "3月5日")
+        self.assertEqual(result["score"], 4)
+
+    def test_cat_question_does_not_hit_birthday(self):
+        # 「我的猫叫什么」与「我的生日」只共享停用组「我的」→ 不得命中
+        self.birthday_memory(keywords="我的生日")
+        self.assertIsNone(self.store.match_memory_exact("我的猫叫什么"))
+
+    def test_exact_containment_outranks_loose(self):
+        # 精确匹配（完整包含，5 分）必须压过宽松匹配（2 分）——id 更小也不能翻盘
+        self.store.create_memory("user_info/birthday", "生日信息", keywords="我的生日")  # 宽松 2 分，id 小
+        strict_id = self.store.create_memory(
+            "user_info/birthday", "生日日期", keywords="生日是哪天"
+        )  # 完整包含 5 分
+        result = self.store.match_memory_exact("我生日是哪天")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["memory"]["id"], strict_id)
+        self.assertEqual(result["score"], 5)
+
+    def test_short_keywords_do_not_join_loose_rule(self):
+        # 长度 < 4 的 keyword 不参与宽松规则：单字没有 bigram；两字组若共享必然
+        # 已被「完整包含」覆盖——不包含时不得凭空命中
+        self.store.create_memory("user_info/birthday", "生日信息", keywords="走")
+        self.assertIsNone(self.store.match_memory_exact("走起"))
+        cat_id = self.store.create_memory("user_info/birthday", "喂猫", keywords="猫粮")
+        self.assertIsNone(self.store.match_memory_exact("猫和粮"))  # 两字组「猫粮」未被包含
+        # 对照：两字 keyword 被完整包含时照常精确命中（宽松规则只是不参与）
+        result = self.store.match_memory_exact("猫粮多少钱")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["memory"]["id"], cat_id)
+        self.assertEqual(result["score"], 2)
+
+    def test_stop_bigrams_alone_do_not_hit(self):
+        # 停用组「我的」「什么」「帮我」各自不单独构成命中
+        self.birthday_memory(keywords="我的生日")
+        self.assertIsNone(self.store.match_memory_exact("我的猫叫什么"))  # 我的
+        self.store.create_memory("user_info/birthday", "意思信息", keywords="什么意思")
+        self.assertIsNone(self.store.match_memory_exact("什么都不知道"))  # 什么
+        self.store.create_memory("user_info/birthday", "拍照信息", keywords="帮我拍照")
+        self.assertIsNone(self.store.match_memory_exact("帮我去拿快递"))  # 帮我
+
+    def test_empty_keywords_empty_input_and_no_memories_unchanged(self):
+        # 无记忆 → None
+        self.assertIsNone(self.store.match_memory_exact("我生日是哪天"))
+        # 空 keywords：只剩 title，与输入无包含关系 → None（宽松规则不碰 title）
+        self.store.create_memory("user_info/birthday", "生日信息", keywords="")
+        self.assertIsNone(self.store.match_memory_exact("我生日是哪天"))
+        # 空输入 / 纯空白 → None
+        self.assertIsNone(self.store.match_memory_exact(""))
+        self.assertIsNone(self.store.match_memory_exact("   "))
+
+    def test_loose_hit_returns_keyword_as_matched_and_keyword_source(self):
+        self.birthday_memory(keywords="我的生日")
+        result = self.store.match_memory_exact("我什么时候生日")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["source"], "keyword")
+        self.assertEqual(result["matched"], "我的生日")  # 宽松命中 matched=触发命中的 keyword
+        self.assertEqual(result["score"], 2)
+
+    def test_higher_loose_score_wins(self):
+        # 两条都是宽松候选：共享 bigram 多者分高（4×2=8 > 1×2=2）
+        self.store.create_memory("user_info/birthday", "生日信息", keywords="我的生日")
+        high_id = self.store.create_memory(
+            "user_info/birthday", "生日哪天信息", keywords="我的生日是哪天"
+        )
+        result = self.store.match_memory_exact("我生日是哪天")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["memory"]["id"], high_id)
+        self.assertEqual(result["score"], 8)
+
+    def test_three_char_keyword_stays_strict_only(self):
+        # 偏差守护（0045）：len=3 的 keyword 不参与宽松规则——否则「往前挪一点」会
+        # 在确定性层抢走 TestSemanticRecall（往前走）的输入，破坏受保护用例
+        self.store.ensure_path("motion", description="移动")
+        self.store.create_memory("motion", "向前走信息", keywords="往前走")
+        self.assertIsNone(self.store.match_memory_exact("往前挪一点"))
+        # 对照：完整包含时照常精确命中
+        result = self.store.match_memory_exact("往前走呀")
+        self.assertIsNotNone(result)
+        self.assertEqual(result["matched"], "往前走")
+
+
 if __name__ == "__main__":
     unittest.main()
