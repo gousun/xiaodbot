@@ -164,13 +164,13 @@ class TestProcessPaths(PipelineTestCase):
         memory = make_memory()
         route = RouteResult(hit=True, path="greeting/hello", memory=memory, confidence=0.9,
                             need_agent=False, trace=[], reason="命中")
-        reply = FakeReply(text="你好呀，我是小 S")
+        reply = FakeReply(text="你好呀，我是小a")
         agent = FakeAgent()
         result = self.pipeline(laya=FakeLaya(route_result=route), reply=reply, agent=agent).process("你好")
         self.assertTrue(result.hit)
         self.assertEqual(result.route_path, "greeting/hello")
         self.assertEqual(result.memory_id, 42)
-        self.assertEqual(result.reply_text, "你好呀，我是小 S")
+        self.assertEqual(result.reply_text, "你好呀，我是小a")
         self.assertFalse(result.used_agent)
         self.assertFalse(result.fallback_used)
         self.assertEqual(reply.calls[0]["memory"], memory)  # 命中的那条记忆原样传给 reply

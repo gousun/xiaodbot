@@ -49,12 +49,12 @@ SAMPLE_RESULT = ProcessResult(
     hit=True,
     route_path="greeting/hello",
     memory_id=42,
-    reply_text="你好呀，我是小 S",
+    reply_text="你好呀，我是小a",
     action=wave_spec(),
     used_agent=False,
     need_agent=False,
     fallback_used=False,
-    package={"type": "reply.package", "proto": 1, "text": "你好呀，我是小 S"},
+    package={"type": "reply.package", "proto": 1, "text": "你好呀，我是小a"},
     trace=[{"level": 1, "parent": "", "choice": "greeting", "confidence": 0.9, "probabilities": {"greeting": 0.9}}],
     route_reason="命中记忆「问好」",
     latency_ms=26,
@@ -150,7 +150,7 @@ class TestApiEndpoints(RouterTestCase):
         self.assertEqual(status, 200)
         self.assertTrue(payload["ok"])
         result = payload["result"]
-        self.assertEqual(result["reply_text"], "你好呀，我是小 S")
+        self.assertEqual(result["reply_text"], "你好呀，我是小a")
         self.assertEqual(result["memory_id"], 42)
         self.assertEqual(result["latency_ms"], 26)
         self.assertTrue(result["hit"])
@@ -362,7 +362,7 @@ class SocketTestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         payload = json.loads(raw)
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["result"]["reply_text"], "你好呀，我是小 S")
+        self.assertEqual(payload["result"]["reply_text"], "你好呀，我是小a")
 
 
 # ---- 0013：设置面板配置读写（GET/POST /api/config，打码 + 白名单 + 原子写） ----

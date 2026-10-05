@@ -61,19 +61,19 @@ class TestBuildMemoryContext(unittest.TestCase):
         memory = {
             "title": "打招呼",
             "keywords": "你好, 嗨",
-            "reply_text": "你好呀，我是小 S",
-            "notes": "用户喜欢被叫“小 S”",
+            "reply_text": "你好呀，我是小a",
+            "notes": "用户喜欢被叫“小a”",
             "action": {"name": "wave", "label": "挥手打招呼"},
         }
         self.assertEqual(
             build_memory_context(memory),
             "【记忆块】标题：打招呼\n"
             "关键词：你好, 嗨\n"
-            "上次回复：你好呀，我是小 S\n"
+            "上次回复：你好呀，我是小a\n"
             # 用户要求：记忆是"上次怎么答"的**提示**，不是照抄的模板——
             # 紧跟一条约束，避免模型当复读机（动作仍可直接复用）。
             "（上面这条只是参考，说明上次是怎么答的；请用自己的话重新自然回答，不要照抄）\n"
-            "备注：用户喜欢被叫“小 S”\n"
+            "备注：用户喜欢被叫“小a”\n"
             "动作：wave（挥手打招呼）",
         )
 
@@ -239,8 +239,8 @@ class TestSyncAndFallback(unittest.TestCase):
     def test_fallback_uses_memory_reply_text(self):
         gen = ReplyGenerator(client=FakeStreamClient(error=LlmError("down")))
         with self.assertLogs("xiaozhi.llm_reply", level="WARNING"):
-            text, fell_back = gen.generate_with_fallback("你好", {"reply_text": "你好呀，我是小 S"})
-        self.assertEqual((text, fell_back), ("你好呀，我是小 S", True))
+            text, fell_back = gen.generate_with_fallback("你好", {"reply_text": "你好呀，我是小a"})
+        self.assertEqual((text, fell_back), ("你好呀，我是小a", True))
 
     def test_fallback_uses_default_constant_without_reply_text(self):
         gen = ReplyGenerator(client=FakeStreamClient(error=LlmError("down")))
@@ -466,7 +466,7 @@ class TestBuildContextSummary(unittest.TestCase):
 # ---- 0043：人格文本（persona）进 prompt --------------------------------------
 
 PERSONA_TEXT = (
-    "你是小S，一台瓦力式履带桌面机器人。性格：活泼、好奇、有点憨。"
+    "你是小a，一台瓦力式履带桌面机器人。性格：活泼、好奇、有点憨。"
 )
 
 

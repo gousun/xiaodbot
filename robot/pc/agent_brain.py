@@ -46,7 +46,7 @@ DEFAULT_TIMEOUT = 60.0
 DEFAULT_MISS_REPLY = "好呀，我在呢。"
 
 AGENT_SYSTEM_PROMPT = (
-    "你是履带机器人小 S 的决策 agent，可以调用工具查看和修改记忆库"
+    "你是履带机器人小a 的决策 agent，可以调用工具查看和修改记忆库"
     "（建索引、写记忆、造动作/表情、整理重复）。所有结论只依据工具返回的事实，不要编造。"
     "给用户的回复要短、口语化，通常 50 字以内。"
     "回复要配一个合适的表情：可调用 build_expression 生成，或在 create_memory/update_memory "

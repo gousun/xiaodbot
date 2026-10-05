@@ -134,7 +134,7 @@ class TestTools(AgentTestCase):
         brain, _ = self.brain(
             script=[
                 assistant(None, [tool_call("c1", "create_index_node", path="greeting/wave", label="wave", description="挥手打招呼")]),
-                assistant(None, [tool_call("c2", "create_memory", index_path="greeting/wave", title="挥手问好", reply_text="你好呀，我是小 S")]),
+                assistant(None, [tool_call("c2", "create_memory", index_path="greeting/wave", title="挥手问好", reply_text="你好呀，我是小a")]),
                 assistant("你好呀！", [tool_call("c3", "finish", summary="新建了挥手记忆")]),
             ]
         )
@@ -150,12 +150,12 @@ class TestTools(AgentTestCase):
         mid = self.store.create_memory("greeting", "问好", reply_text="你好呀")
         brain, _ = self.brain(
             script=[
-                assistant(None, [tool_call("c1", "update_memory", memory_id=mid, notes="喜欢被叫小S")]),
+                assistant(None, [tool_call("c1", "update_memory", memory_id=mid, notes="喜欢被叫小a")]),
                 assistant("好", [tool_call("c2", "finish", summary="补了备注")]),
             ]
         )
         brain.run("记一下")
-        self.assertEqual(self.store.get_memory(mid)["notes"], "喜欢被叫小S")
+        self.assertEqual(self.store.get_memory(mid)["notes"], "喜欢被叫小a")
 
     def test_delete_memory_applies(self):
         self.store.create_index("greeting", "greeting", "打招呼类")
@@ -542,11 +542,11 @@ class TestFinishReplyContract(AgentTestCase):
 
     def test_finish_reply_and_summary_kept_separate(self):
         brain, _ = self.brain(
-            script=[assistant(None, [tool_call("c1", "finish", reply_text="你好呀，我是小 S",
+            script=[assistant(None, [tool_call("c1", "finish", reply_text="你好呀，我是小a",
                                                summary="新建了 greeting/hello 记忆")])]
         )
         result = brain.run("你好")
-        self.assertEqual(result["reply_text"], "你好呀，我是小 S")
+        self.assertEqual(result["reply_text"], "你好呀，我是小a")
         self.assertEqual(result["summary"], "新建了 greeting/hello 记忆")
         self.assertNotEqual(result["reply_text"], result["summary"])
 

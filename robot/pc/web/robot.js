@@ -1,4 +1,4 @@
-/* 小 S 控制台前端（设计 §9 / §9.1，0013/0014 重构）—— 原生 JS，无框架、无 CDN。
+/* 小a 控制台前端（设计 §9 / §9.1，0013/0014 重构）—— 原生 JS，无框架、无 CDN。
  *
  * 两个采样器，语义与 Python 端逐条对齐：
  *   sampleAction()     ↔ robot/pc/action_model.sample（关节/履带，0010）
@@ -544,7 +544,7 @@ document.getElementById("input-form").addEventListener("submit", async (event) =
   try {
     const data = await api("POST", "/api/input", { text });
     const result = data.result;
-    addBubble("bot", result.reply_text || "（小 S 沉默了一下）", result);
+    addBubble("bot", result.reply_text || "（小a 沉默了一下）", result);
     renderRoute(result.trace);
     const packaged = result.package && result.package.expression ? result.package.expression : null;
     const exprSpec = packaged || EXPRESSION_FALLBACKS[pickExpressionName(result.reply_text)];
@@ -820,7 +820,7 @@ window.addEventListener("beforeunload", () => {
   ];
   const missing = critical.filter((id) => document.getElementById(id) === null);
   if (missing.length) {
-    console.warn("[小S] 页面缺少关键元素，动作/表情动画可能不工作：", missing.join(", "));
+    console.warn("[小a] 页面缺少关键元素，动作/表情动画可能不工作：", missing.join(", "));
   }
 })();
 

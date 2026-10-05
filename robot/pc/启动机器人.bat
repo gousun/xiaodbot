@@ -1,8 +1,8 @@
 @echo off
 chcp 65001 >nul
-title 小 S 机器人控制台（处理阶段 + Web UI）
+title 小a 机器人控制台（处理阶段 + Web UI）
 rem ============================================================
-rem  小 S 一键启动（设计 §10）
+rem  小a 一键启动（设计 §10）
 rem   1. Laya 服务会自动拉起（用 F:\laya\.venv 的 python，无需手动开）；
 rem      首次冷加载模型约 69 秒，之后常驻。
 rem   2. 处理管线 + Web UI（默认 http://127.0.0.1:8080，config.json 可改）。

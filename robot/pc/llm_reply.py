@@ -33,7 +33,7 @@ DEFAULT_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 DEFAULT_MODEL = "doubao-seed-2-1-lite-260915"
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_TIMEOUT = 60.0
-DEFAULT_SYSTEM_PROMPT = "你是桌面机器人小 S 的语音大脑，亲切自然。回答简短口语化，通常 50 字以内。"
+DEFAULT_SYSTEM_PROMPT = "你是桌面机器人小a 的语音大脑，亲切自然。回答简短口语化，通常 50 字以内。"
 MEMORY_RULES = (
     "回答只依据用户消息中给出的【记忆块】，不要编造记忆里没有的信息；没有相关记忆时自然承认并简短回应。"
     # 用户明确要求：记忆是"上次怎么答的"的**提示**，不是拿来照搬的模板；动作可以直接复用。
@@ -48,6 +48,17 @@ SUMMARY_PREFIX = "以下是更早对话的摘要，作为背景参考（不要�
 # 折叠成单串的 stream_chat 路径里则作为首行注入。
 
 DEFAULT_FALLBACK = "抱歉，这一下我没答上来，等我学一学再回答你。"
+
+# 0047：部分提供方（例：火山 Ark 的 glm-5.3-flash）**不接受** thinking.type="disabled"，
+# 会直接返回 400 InvalidParameter。用 llm.thinking 覆盖：显式设成 null/"" → **不发送该参数**。
+# 默认仍是 "disabled"（在 DeepSeek 上这是"首字 0.66s vs 6s"的关键，别轻易改默认）。
+_ACTIVE_THINKING: Any = "disabled"
+
+
+def set_active_thinking(value: Any) -> None:
+    """按 llm.thinking 生效；None/"" 表示**不发送** thinking 参数（兼容 Ark/GLM）。"""
+    global _ACTIVE_THINKING
+    _ACTIVE_THINKING = None if value in (None, "") else value
 
 _REPLY_PREFIXES = ("回复：", "回复:", "答复：", "答复:")
 _QUOTE_PAIRS = (('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"))
@@ -220,6 +231,9 @@ def load_reply_config(config: Mapping[str, Any] | None = None, path: str = "conf
         "max_tokens": None,
         "system_prompt": DEFAULT_SYSTEM_PROMPT,
         "timeout": DEFAULT_TIMEOUT,
+        # 0047：thinking 必须出现在这里才会被 config 覆盖；
+        # 空字符串 "" 表示**不发送**该参数（兼容不接受 disabled 的提供方，如火山 Ark / glm）。
+        "thinking": "disabled",
     }
     for key, default in merged.items():
         value = section.get(key)
@@ -263,6 +277,9 @@ class ReplyGenerator:
         self._client = client
         self._config = config
         self._client_factory = client_factory
+        # 0047：把 llm.thinking 应用到全局（三处 thinking="disabled" 都读它）
+        _cfg = load_reply_config(config)
+        set_active_thinking(_cfg.get("thinking", "disabled"))
         # 0042b：上下文摘要专用客户端（与回复客户端解耦，见 _ensure_summarizer）
         self._summarizer: Any = None
 
@@ -278,7 +295,7 @@ class ReplyGenerator:
                 temperature=cfg["temperature"],
                 max_tokens=cfg["max_tokens"],
                 system_prompt=persona + MEMORY_RULES,
-                thinking="disabled",  # 硬约束：普通回复绝不开思考（首字延迟 0.66s vs 6s）
+                thinking=_ACTIVE_THINKING,  # 硬约束：普通回复绝不开思考（首字延迟 0.66s vs 6s）
                 timeout=cfg["timeout"],
             )
         return self._client
@@ -371,7 +388,7 @@ class ReplyGenerator:
                 temperature=0.3,
                 max_tokens=None,
                 system_prompt="你是对话摘要器，只输出摘要正文本身，不要解释、不要 Markdown。",
-                thinking="disabled",  # 摘要是 idle 期一次性短任务，绝不开思考
+                thinking=_ACTIVE_THINKING,  # 摘要是 idle 期一次性短任务，绝不开思考
                 timeout=cfg["timeout"],
             )
         return self._summarizer
@@ -495,7 +512,7 @@ def judge_same_intent(
                 "措辞、程度、快慢的差别都忽略（例如「往前走」「往前挪一点」「向前移动」是同一件事）。"
                 "只回答编号（如 1）；确实没有任何一条在做同一件事时，才回答 none。"
             ),
-            thinking="disabled",  # 精排要快（1~2s），绝不开思考
+            thinking=_ACTIVE_THINKING,  # 精排要快（1~2s），绝不开思考
             timeout=timeout,
         )
     try:

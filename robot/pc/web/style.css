@@ -1,4 +1,4 @@
-/* 小 S 控制台样式（设计 §9，0014 布局收口）—— 深色主题，无外部依赖 */
+/* 小a 控制台样式（设计 §9，0014 布局收口）—— 深色主题，无外部依赖 */
 
 * { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -103,7 +103,7 @@ h3 { margin: 10px 0 4px; font-size: 13px; color: #aebdd0; }
 
 /* 0017：对话区空态——纯 CSS，首条消息入列后 :empty 失效自动消失 */
 #history:empty::before {
-  content: "还没聊过，跟小 S 打个招呼吧";
+  content: "还没聊过，跟小a 打个招呼吧";
   margin: auto;
   color: #5a6d84;
   font-size: 13px;

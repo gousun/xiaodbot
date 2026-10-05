@@ -396,7 +396,7 @@ class IdleScheduler:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="小 S 机器人一键总装启动（设计 §2/§10）")
+    parser = argparse.ArgumentParser(description="小a 机器人一键总装启动（设计 §2/§10）")
     parser.add_argument("--port", type=int, default=None, help="UI 端口覆盖（0=随机；默认 config ui.port=8080）")
     parser.add_argument("--no-laya", action="store_true", help="跳过 Laya 服务自动拉起")
     parser.add_argument("--restart-laya", action="store_true",
