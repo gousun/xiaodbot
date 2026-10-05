@@ -1,21 +1,29 @@
-# 待用户处理清单（Lead 汇总）
+# 待用户拍板 / 后续可做
 
-> 更新于 2026-10-04 03:40。处理阶段已全部实现并通过验证，下面是需要你拍板或环境层面的事。
+> 更新于 2026-10-05 11:45。已解决的条目已移除，过程见 `design/MEMORY-ROUTING-DESIGN.md` 与 `archive/`。
 
-## 需要你看一眼的
+## 一、已解决（留档，不需再管）
 
-1. **UI 实际效果**：双击 `xiaozhitemp/pc/启动机器人.bat` 即可（会自动拉起 Laya 服务，冷加载约 70 秒，然后开浏览器 http://127.0.0.1:8080）。机器人形象是按"瓦力式履带 + 240×240 圆形脸"做的默认样式，配色/五官/尺寸你看了再调。
-2. **Agent 用哪个模型**：现在 `agent` 段缺失时会**沿用 `llm` 段**的 key 与模型（也就是普通回复和 agent 共用 doubao-seed-2-1-lite）。如果你想让 agent 用更强的模型，在 `config.json` 里加一段 `agent`（字段同名）即可，不用改代码。
-3. **测试期语音**：UI 里用的是浏览器 speechSynthesis 念回复（不接真 TTS）。真设备接上后走原有 mimo TTS 链路（`tts_cloud.py` 那套没动）。
+| 原问题 | 结论 |
+|---|---|
+| 「向前走」写入记忆后仍 MISS | ✅ 根因=索引节点 description 为空；已修（读时兜底描述） |
+| 「把头抬起来」错命中抬手臂 | ✅ 改为按**动作驱动的关节**判部位互斥 |
+| 单轮 46s 离群 | ✅ 根因=工具格式错误白耗步数；已修三类容错 |
+| MISS 后 action=None | ✅ 同一根因，一并修好；3/3 都能产出动作 |
+| 命中率偏低 | ✅ 口径问题：换含改写句的对话为 **9.7/20**；主杠杆是 keywords 覆盖 |
+| 记忆无界增长 | ✅ 建前查重 + idle 合并同义；6 句闲聊 → 3 条 |
+| agent 提速 | ✅ 基准定档 flash+关思考；工具容错；命中路径 ~2s |
+| 全部用 LLM 不用 agent | ❌ 已证伪：快 6 倍但不产生动作、不写记忆 |
 
-## 环境 / 工具层面
+## 二、需要你决定的
 
-4. **系统 Python 的 torch 是坏的**（`cusolver64_12.dll` 加载失败，WinError 193）。将来做 YOLO/图像识别时会撞上。两条路：修 torch，或**照 Laya 的做法把视觉也做成独立 venv 服务**（推荐后者，干净且不污染主环境）。
-5. **site-packages 里有个同名 `tests` 包**（ultralytics 带的）会遮蔽项目 `tests/`。已规避：统一用 `python -m unittest discover -s tests`。
-6. **zcode 权限档互补不重叠**：`build` 能执行不能写、`edit` 能写不能执行、只有 `yolo` 两者都行。当前策略是"Worker 写代码、Lead 跑测试"。若你希望 Worker 自己迭代跑测试，需要放开 yolo（等于全权），我建议维持现状。
+1. **.agent-bridge 是否纳入版本库**：目前 `logs/tmp/inbox/outbox/` 都被 gitignore，协作记录与设计文档**不在 git 里**。若要长期保留，建议至少把 `design/` 与 `OPEN-QUESTIONS.md` 纳入；
+2. **表情动画的视觉确认**：静态截图验不了（表情切换形态、说话时眼睛反馈、履带滚动）。你之前说不用加演示模式，所以这三项**至今没有视觉确认**，只有单测覆盖；
+3. **DeepSeek key 是否轮换**：配置里的 key 曾在聊天里贴过；`config.json` 已 gitignore，但建议轮换。
 
-## 仓库层面（早先就发现的，仍未处理）
+## 三、后续可优化（非必须）
 
-7. **`3d/` 与 `pcb/` 从未被任何提交跟踪**，是最新工作且**零备份**。建议尽快提交一次（publish 前先确认里面没有敏感信息）。
-8. 工作区当前在 `feature/hardware-schematic`（真实工程），`main` 只有一个空初始化提交。要不要把 `main` 更新到当前状态、或改用 `main` 作主线，需要你定。
-9. `xiaozhitemp/pc/config.json` 含 3 处真实 api_key（已被 .gitignore 忽略）；`xiaozhitemp/device/main/board_config.h` 里的 WiFi 口令**已进 git 历史**。要不要治理（轮换/迁到环境变量）由你决定。
+1. **省掉 agent 的 2 步"探查"**：常见路径现在 5 步（其中 find_similar_memories + list_index_tree、get_index_node + search_memory 各占一步）；若合并或跳过，有望压到 3 步（**约 9~10s**）；
+2. **语义层触发条件优化**：实测语义层增量 0、成本 +1.0s；可加"输入与所有 keywords 的最长公共子串 < 2 字时才调 LLM 精排"来省掉这次调用；
+3. **按任务类型给步数预算**：基准显示 steps=4 会截断 organize（exhausted 2/4），应给 organize 更多步；
+4. **换有区分度的编码器**：当前 Laya 编码器余弦无区分度（0.80~0.93 窄带），换掉后 `semantic_hit_score` 可调低、恢复"高分直接命中"，省掉每次 1~2s。
