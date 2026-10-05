@@ -59,6 +59,15 @@ FMT_PCM_S16LE = "pcm_s16le"
 DEFAULT_SAMPLE_RATE = 16000
 DEFAULT_CHANNELS = 1
 
+# --- 0040 reply.package 两段式字段 ---
+# stage="reply" + action_pending=True  ：先发回复，动作稍后经 /api/pending_actions 补发
+# stage="action"                       ：后台补发的动作包（阶段 2）
+# 两字段对 decode_message 透明（不在必填表里），旧设备/旧调用不受影响。
+FIELD_STAGE = "stage"
+FIELD_ACTION_PENDING = "action_pending"
+STAGE_REPLY = "reply"
+STAGE_ACTION = "action"
+
 REASON_BUTTON = "button"
 REASON_TIMEOUT = "timeout"
 REASONS = frozenset({REASON_BUTTON, REASON_TIMEOUT})

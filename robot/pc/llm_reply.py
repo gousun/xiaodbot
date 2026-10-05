@@ -323,14 +323,7 @@ class ReplyGenerator:
 
 
 def _fallback_text(memory: Mapping[str, Any] | None) -> str:
-    if isinstance(memory, Mapping):
-        reply_text = _clean_str(memory.get("reply_text"))
-        if reply_text:
-            return reply_text
-    return DEFAULT_FALLBACK
-
-
-def _fallback_text(memory: Mapping[str, Any] | None) -> str:
+    # 0040 清理：这里原本**重复定义了两遍**（后者覆盖前者，行为无差异但易误导）。
     if isinstance(memory, Mapping):
         reply_text = _clean_str(memory.get("reply_text"))
         if reply_text:

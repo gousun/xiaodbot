@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -968,6 +970,199 @@ class TestSemanticRecall(PipelineTestCase):
         row = self.store.recent_hits()[0]
         self.assertEqual(row["outcome"], "hit")
         self.assertIn("语义召回直接命中", row["detail"])
+
+
+# ---- 0040：回复优先——MISS 先秒回，agent 后台补动作进待处理队列 ----
+
+class ContextAgent(FakeAgent):
+    """支持 context 形参的假 agent（对齐 0040 的 context 契约）。"""
+
+    def handle_miss(self, user_text, *, history=None, context=None):
+        self.miss_calls.append({"user_text": user_text, "history": history, "context": context})
+        return self.result
+
+
+class GatedAgent(FakeAgent):
+    """阻塞在 gate 上：用于断言 process() 返回时后台 agent 还没被调/没跑完。"""
+
+    def __init__(self, result=_DEFAULT, gate: threading.Event | None = None) -> None:
+        super().__init__(result=result)
+        self.gate = gate if gate is not None else threading.Event()
+
+    def handle_miss(self, user_text, *, history=None, context=None):
+        self.gate.wait(timeout=10)
+        self.miss_calls.append({"user_text": user_text, "history": history, "context": context})
+        return self.result
+
+
+class ExplodingAgent(FakeAgent):
+    """后台 handle_miss 必抛：验证主链路不受后台异常影响。"""
+
+    def handle_miss(self, user_text, *, history=None, context=None):
+        self.miss_calls.append({"user_text": user_text})
+        raise RuntimeError("后台炸了")
+
+
+def wait_for(predicate, timeout: float = 5.0):
+    """轮询等待后台线程产出；超时返回最后一次判定值。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.02)
+    return predicate()
+
+
+class TestReplyFirst(PipelineTestCase):
+    def reply_first_pipeline(self, *, agent=None, reply=None, config=None, laya=None):
+        base = {"pipeline": {"reply_first": True}}
+        if config:
+            for section, values in config.items():
+                base.setdefault(section, {}).update(values)
+        return self.pipeline(
+            laya=laya if laya is not None else FakeLaya(route_result=miss_route()),
+            reply=reply if reply is not None else FakeReply(text="先聊着"),
+            agent=agent if agent is not None else ContextAgent(result={**AGENT_RESULT, "action": wave_spec()}),
+            config=base,
+        )
+
+    def test_reply_first_miss_returns_stage_one_immediately(self):
+        result = self.reply_first_pipeline().process("讲个笑话")
+        self.assertFalse(result.hit)
+        self.assertEqual(result.reply_text, "先聊着")
+        self.assertIsNone(result.action)              # 阶段 1 不带动作
+        self.assertIsNone(result.memory_id)
+        self.assertFalse(result.used_agent)           # 本次请求没用 agent
+        self.assertEqual(result.route_reason, "miss_reply_first")
+        self.assertEqual(result.package["stage"], "reply")
+        self.assertTrue(result.package["action_pending"])
+        self.assertIsNone(result.package["action"])
+        self.assertEqual(result.package["text"], "先聊着")
+
+    def test_reply_first_agent_not_called_before_return(self):
+        gate = threading.Event()
+        agent = GatedAgent(result={**AGENT_RESULT, "action": wave_spec()}, gate=gate)
+        pipeline = self.reply_first_pipeline(agent=agent)
+        result = pipeline.process("讲个笑话")
+        # 同步路径不调用 agent：返回时假 agent 仍阻塞在 gate 上，一次都没被调
+        self.assertEqual(agent.miss_calls, [])
+        self.assertEqual(pipeline.take_pending_actions(), [])
+        gate.set()  # 放行后台任务
+        self.assertTrue(wait_for(lambda: pipeline.pending_action_count() > 0),
+                        "后台完成后动作应入队")
+        self.assertEqual(len(agent.miss_calls), 1)
+        items = pipeline.take_pending_actions()
+        self.assertEqual(items[0]["memory_id"], 7)
+
+    def test_reply_first_pending_action_taken_once(self):
+        pipeline = self.reply_first_pipeline(
+            config={"pipeline": {"action_wait_ms": 5000}}  # 测试注入：join 后台线程
+        )
+        result = pipeline.process("讲个笑话")
+        items = pipeline.take_pending_actions()
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item["text"], "讲个笑话")          # 原输入
+        self.assertEqual(item["reply_text"], "先聊着")      # 已播报的回复
+        self.assertEqual(item["action"]["name"], "wave")
+        self.assertEqual(item["memory_id"], 7)
+        self.assertEqual(item["stage"], "action")
+        self.assertIsInstance(item["ts"], str)
+        self.assertEqual(pipeline.take_pending_actions(), [])  # 取走后为空
+
+    def test_reply_first_pending_item_carries_expression(self):
+        agent = ContextAgent(result={**AGENT_RESULT, "action": wave_spec(),
+                                     "expression": happy_spec()})
+        pipeline = self.reply_first_pipeline(
+            agent=agent, config={"pipeline": {"action_wait_ms": 5000}}
+        )
+        pipeline.process("讲个笑话")
+        item = pipeline.take_pending_actions()[0]
+        self.assertEqual(item["expression"], happy_spec())
+        self.assertEqual(item["action"]["name"], "wave")
+
+    def test_reply_first_background_exception_does_not_break_main_path(self):
+        agent = ExplodingAgent()
+        pipeline = self.reply_first_pipeline(
+            agent=agent, config={"pipeline": {"action_wait_ms": 5000}}
+        )
+        result = pipeline.process("讲个笑话")  # 不抛：后台异常被吞
+        self.assertEqual(result.route_reason, "miss_reply_first")
+        self.assertEqual(pipeline.take_pending_actions(), [])
+        # 状态没写坏：后续请求照常处理
+        again = pipeline.process("再问一句")
+        self.assertEqual(again.route_reason, "miss_reply_first")
+        # 0039d 修复：stats() 没有 "processed" 这个键（测试自己写错了）。
+        # 本用例的意图是"状态没写坏、两次请求都正常落库"，故按会话轮次断言。
+        self.assertGreaterEqual(self.store.stats()["conversations"], 2)
+
+    def test_reply_first_queue_limit_drops_oldest(self):
+        pipeline = self.reply_first_pipeline(
+            config={"pipeline": {"action_wait_ms": 5000}}
+        )
+        for i in range(34):  # 上限 32，34 条 → 丢最旧 2 条
+            pipeline.process(f"第{i}句")
+        items = pipeline.take_pending_actions()
+        self.assertEqual(len(items), 32)
+        self.assertEqual(items[0]["text"], "第2句")
+        self.assertEqual(items[-1]["text"], "第33句")
+
+    def test_reply_first_disabled_keeps_old_sync_behavior(self):
+        reply = FakeReply(text="先聊着")
+        agent = ContextAgent(result=agent_action_result())
+        result = self.reply_first_pipeline(
+            reply=reply, agent=agent, config={"pipeline": {"reply_first": False}}
+        ).process("教我挥手")
+        # 与 0040 之前完全一致：同步走 agent、动作随包返回
+        self.assertTrue(result.used_agent)
+        self.assertEqual(len(agent.miss_calls), 1)
+        self.assertEqual(reply.calls, [])
+        self.assertEqual(result.action, wave_spec())
+        self.assertIsNotNone(result.memory_id)
+        self.assertEqual(result.package["stage"], "reply")
+        self.assertFalse(result.package["action_pending"])
+        self.assertNotEqual(result.route_reason, "miss_reply_first")
+
+    def test_reply_first_hit_path_unaffected(self):
+        agent = ContextAgent()
+        result = self.reply_first_pipeline(
+            agent=agent, laya=FakeLaya(route_result=hit_route())
+        ).process("你好")
+        self.assertTrue(result.hit)
+        self.assertFalse(result.used_agent)
+        self.assertEqual(result.memory_id, 42)
+        self.assertFalse(result.package["action_pending"])
+        self.assertEqual(agent.miss_calls, [])  # HIT 从不调 agent
+
+    def test_reply_first_force_agent_still_replies_first(self):
+        agent = ContextAgent(result={**AGENT_RESULT, "action": wave_spec()})
+        result = self.reply_first_pipeline(agent=agent).process("讲个笑话", force_agent=True)
+        self.assertTrue(result.need_agent)
+        self.assertFalse(result.used_agent)           # 仍然先回话
+        self.assertEqual(result.route_reason, "miss_reply_first")
+        self.assertIsNone(result.action)
+        self.assertEqual(result.package["stage"], "reply")
+        self.assertTrue(result.package["action_pending"])
+
+    def test_reply_first_force_agent_disabled_goes_sync(self):
+        agent = ContextAgent(result=agent_action_result())
+        result = self.reply_first_pipeline(
+            agent=agent, config={"pipeline": {"reply_first": False}}
+        ).process("讲个笑话", force_agent=True)
+        self.assertTrue(result.used_agent)            # 旧行为：同步 agent
+        self.assertEqual(len(agent.miss_calls), 1)
+
+    def test_reply_first_agent_context_carries_spoken_reply(self):
+        agent = ContextAgent(result={**AGENT_RESULT, "action": wave_spec()})
+        pipeline = self.reply_first_pipeline(
+            agent=agent, config={"pipeline": {"action_wait_ms": 5000}}
+        )
+        pipeline.process("讲个笑话")
+        call = agent.miss_calls[0]
+        self.assertEqual(call["context"],
+                         {"spoken_reply": "先聊着", "reply_first": True})
+        self.assertEqual(call["user_text"], "讲个笑话")
 
 
 if __name__ == "__main__":

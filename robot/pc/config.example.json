@@ -70,6 +70,11 @@
     "semantic_hit_score": 1.01,
     "semantic_min_score": 0.45
   },
+  "pipeline": {
+    "_comment": "0040 回复优先：reply_first=true 时 MISS 先用普通 LLM 秒回（目标 ≤3s），agent 在后台补动作并经 /api/pending_actions 补发；action_wait_ms 仅供测试注入等待，生产保持 0",
+    "reply_first": false,
+    "action_wait_ms": 0
+  },
   "ui": {
     "host": "127.0.0.1",
     "port": 8080,

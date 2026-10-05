@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import protocol  # noqa: E402
+from pipeline import ProcessingPipeline  # noqa: E402
 
 
 class TestMessageShapes(unittest.TestCase):
@@ -172,6 +173,60 @@ class TestEncodeErrors(unittest.TestCase):
     def test_unserializable(self):
         with self.assertRaises(protocol.ProtocolError):
             protocol.encode_message({"type": "ready", "x": object()})
+
+
+# ---- 0040：reply.package 两段式字段（stage / action_pending） ----
+
+def stage_test_pipeline() -> ProcessingPipeline:
+    """package_for_device 不触库；store 传 None 即可。"""
+    return ProcessingPipeline(None, config={})
+
+
+def wave_spec() -> dict:
+    return {
+        "name": "wave",
+        "duration_ms": 500,
+        "keyframes": [
+            {"t": 0, "joints": {"head_lift": 90}},
+            {"t": 500, "joints": {"head_lift": 140}},
+        ],
+    }
+
+
+class TestPackageStages(unittest.TestCase):
+    def test_stage_field_constants_and_defaults(self):
+        self.assertEqual(protocol.FIELD_STAGE, "stage")
+        self.assertEqual(protocol.FIELD_ACTION_PENDING, "action_pending")
+        self.assertEqual(protocol.STAGE_REPLY, "reply")
+        self.assertEqual(protocol.STAGE_ACTION, "action")
+        # 默认：stage="reply"、action_pending=False（不破坏既有调用）
+        package = stage_test_pipeline().package_for_device(text="你好")
+        self.assertEqual(package["stage"], "reply")
+        self.assertFalse(package["action_pending"])
+
+    def test_explicit_action_stage_fields(self):
+        package = stage_test_pipeline().package_for_device(
+            text="好的", action=wave_spec(), memory_id=7,
+            stage=protocol.STAGE_ACTION, action_pending=False,
+        )
+        self.assertEqual(package["stage"], "action")
+        self.assertFalse(package["action_pending"])
+        self.assertEqual(package["action"]["name"], "wave")
+        self.assertEqual(package["memory_id"], 7)
+
+    def test_existing_fields_unchanged(self):
+        package = stage_test_pipeline().package_for_device(text="你好", ts=1000.5)
+        self.assertEqual(package["type"], "reply.package")
+        self.assertEqual(package["proto"], 1)
+        self.assertEqual(package["text"], "你好")
+        self.assertIsNone(package["action"])
+        self.assertIsNone(package["expression"])
+        self.assertIsNone(package["memory_id"])
+        self.assertEqual(package["ts"], 1000.5)
+        self.assertEqual(
+            package["tts"],
+            {"format": "pcm_s16le", "sample_rate": 16000, "channels": 1},
+        )
 
 
 if __name__ == "__main__":

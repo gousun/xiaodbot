@@ -8,7 +8,8 @@ forwards.  ``ctx`` carries ``pipeline`` / ``store`` / ``agent`` /
 ``laya_health`` (callable or value) / ``builtins`` / ``idle_interval_sec``.
 
 Endpoints: GET /api/state, POST /api/input, POST /api/satisfaction,
-GET /api/memory/tree, GET /api/memory/search?q=, GET /api/memory/node?path=,
+GET /api/pending_actions (0040: take + clear the background agent's delayed
+actions), GET /api/memory/tree, GET /api/memory/search?q=, GET /api/memory/node?path=,
 GET /api/memory/{id}, POST /api/agent/organize, GET /api/agent/jobs?limit=,
 GET /api/action/builtins, POST /api/idle/tick.  Static files come from
 ``web/`` (root -> index.html); any path containing ``..`` is 404'd.
@@ -118,6 +119,7 @@ class ApiRouter:
             ("GET", "/api/state"): self._api_state,
             ("POST", "/api/input"): self._api_input,
             ("POST", "/api/satisfaction"): self._api_satisfaction,
+            ("GET", "/api/pending_actions"): self._api_pending_actions,
             ("GET", "/api/config"): self._api_config_get,
             ("POST", "/api/config"): self._api_config_post,
             ("GET", "/api/memory/tree"): self._api_memory_tree,
@@ -162,6 +164,9 @@ class ApiRouter:
     def _api_state(self, ctx: Mapping[str, Any], query: dict, payload: dict) -> tuple[int, dict]:
         pipeline = ctx.get("pipeline")
         stats = pipeline.stats() if pipeline is not None else dict(ctx["store"].stats())
+        # 0040：待处理动作数量（只读不取走，供 UI 决定何时拉取）；
+        # getattr 容错：旧测试替身没有该方法时视为 0。
+        count_fn = getattr(pipeline, "pending_action_count", None)
         return 200, {
             "ok": True,
             "stats": stats,
@@ -178,7 +183,18 @@ class ApiRouter:
                 "agent_jobs": stats.get("agent_jobs", 0),
             },
             "builtin_actions": len(ctx.get("builtins") or {}),
+            "pending_actions": count_fn() if callable(count_fn) else 0,
         }
+
+    def _api_pending_actions(self, ctx: Mapping[str, Any], query: dict,
+                             payload: dict) -> tuple[int, dict]:
+        """0040：取走后台 agent 补发的全部待处理动作（取走即清空）。"""
+        pipeline = ctx.get("pipeline")
+        if pipeline is None:
+            raise RuntimeError("pipeline is not configured")
+        take = getattr(pipeline, "take_pending_actions", None)
+        items = list(take()) if callable(take) else []
+        return 200, {"ok": True, "actions": items}
 
     def _api_input(self, ctx: Mapping[str, Any], query: dict, payload: dict) -> tuple[int, dict]:
         text = payload.get("text")

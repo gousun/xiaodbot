@@ -6,7 +6,9 @@ Wires the four modules together:
     Laya route (laya_client.route_text)
       HIT  + no agent flag -> ReplyGenerator.generate_with_fallback (§7)
       HIT  + need_agent / force_agent / route.need_agent -> AgentBrain.handle_miss (§6)
-      MISS -> AgentBrain.handle_miss (§6)
+      MISS -> AgentBrain.handle_miss (§6)，或 0040 两段式（pipeline.reply_first）：
+              先普通 LLM 秒回（stage="reply"、action_pending=True），agent 后台
+              补动作进 _pending_actions，经 take_pending_actions() 由 UI 拉取
       Laya unreachable -> degrade per config laya.unavailable_policy
                           ("agent" default, or "reply"); NEVER raises (§4.5)
 
@@ -21,9 +23,12 @@ the in-repo modules, mirroring :mod:`protocol` / :mod:`memory_store`.
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
+import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Mapping
@@ -41,6 +46,8 @@ log = logging.getLogger("xiaozhi.pipeline")
 DEFAULT_LAYA_BASE_URL = "http://127.0.0.1:7861"
 DEFAULT_LAYA_TIMEOUT = 10.0
 DEFAULT_IDLE_INTERVAL_SEC = 600
+# 0040：待处理动作队列上限（超过丢最旧，记日志）
+MAX_PENDING_ACTIONS = 32
 
 
 @dataclass
@@ -92,12 +99,26 @@ def _normalize_config(raw: Mapping[str, Any] | None) -> dict:
     # 强制走 LLM 精排（= Laya 初筛 + LLM 决断）。将来换到有区分度的编码器时调低即可恢复捷径。
     memory.setdefault("semantic_hit_score", 1.01)
     memory.setdefault("semantic_min_score", 0.45)
+    # 0040 回复优先：MISS 时普通 LLM 秒回（实测 1.4~2.0s，满足 ≤3s 目标），
+    # agent 转后台补动作并经 /api/pending_actions 补发（动作可以延迟）。
+    # 代码里**默认 false**（保持既有同步行为，避免影响既有测试与旧部署）；
+    # 本项目实际在 config.json 里显式开启："pipeline": {"reply_first": true}。
+    pipeline_cfg = dict(raw.get("pipeline") or {})
+    pipeline_cfg.setdefault("reply_first", False)
+    # 仅供测试注入：>0 时 process() 派发后台任务后最多等这么多毫秒（0 = 完全不阻塞主链路）
+    pipeline_cfg.setdefault("action_wait_ms", 0)
+    # 0040 提速：reply_first 模式下，语义层的「LLM 精排」会给每次 MISS 增加约 1~2s，
+    # 而实测它带来的命中增量是 0（keywords 写全后确定性层已覆盖）。既然用户要求
+    # "语音回复尽量 3s 内"，就让快速路径跳过这次 LLM 调用（确定性匹配仍然保留）。
+    # 需要语义层时把它设成 false。
+    pipeline_cfg.setdefault("reply_first_skip_semantic_judge", True)
     return {
         "laya": laya,
         "agent": agent,
         "tts": dict(raw.get("tts") or {}),
         "memory": memory,
         "llm": dict(raw.get("llm") or {}),
+        "pipeline": pipeline_cfg,
     }
 
 
@@ -143,6 +164,10 @@ class ProcessingPipeline:
         self._agent = agent
         self._last_idle_ts: str | None = None
         self._processed = 0
+        # 0040 回复优先：后台 agent 补发的待处理动作队列（线程安全；取走即清空）
+        self._pending_actions: deque = deque()
+        self._pending_lock = threading.Lock()
+        self._bg_threads: list[threading.Thread] = []
 
     # --- lazy real dependencies (only built when a branch needs them) -------
 
@@ -187,6 +212,9 @@ class ProcessingPipeline:
         trace: list[dict] = []
         route_reason = ""
         outcome: str
+        # 0040 两段式：阶段 1 包里 action_pending=True，收尾后再派发后台 agent
+        action_pending = False
+        history_for_agent: list[dict] | None = None
 
         # 0037：确定性匹配优先（第 1 层）；0039：未命中走三层召回的第 2/3 层
         #（Laya 初筛召回 → LLM 精排）。force_agent、开关关闭、need_agent 记忆时跳过。
@@ -203,7 +231,11 @@ class ProcessingPipeline:
         if exact_hit:
             recall_memory = exact_match["memory"]
             recall_reason = "确定性匹配：{}={}".format(exact_match["source"], exact_match["matched"])
-        elif not force_agent and self._config["memory"].get("semantic_recall_enabled", True):
+        elif (
+            not force_agent
+            and self._config["memory"].get("semantic_recall_enabled", True)
+            and not self._skip_semantic_for_speed()
+        ):
             recall_memory, recall_reason = self._semantic_recall(text)
 
         route = None
@@ -292,6 +324,17 @@ class ProcessingPipeline:
                 reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
                     text, memory=None, history=history_arg
                 )
+            elif self._config["pipeline"].get("reply_first", False):
+                # 0040 回复优先：先同步秒回（唯一阻塞调用，目标 ≤3s），agent 转后台
+                # 补动作/表情/记忆，完成后进 _pending_actions 由 UI 拉取补发。
+                history_arg = history if history is not None else self._recent_history(user_turn_id)
+                history_for_agent = history_arg
+                reply_text, fallback_used = self._ensure_reply().generate_with_fallback(
+                    text, memory=None, history=history_arg
+                )
+                route_reason = "miss_reply_first"
+                used_agent = False
+                action_pending = True
             else:
                 used_agent = True
                 agent_result = self._ensure_agent().handle_miss(text, history=history)
@@ -311,7 +354,8 @@ class ProcessingPipeline:
                 log.warning("action memorize failed: %s", exc)
                 route_reason = (route_reason + "；" if route_reason else "") + "action_memorize_failed"
         package = self.package_for_device(
-            text=reply_text, action=action, expression=expression, memory_id=memory_id, ts=ended
+            text=reply_text, action=action, expression=expression, memory_id=memory_id, ts=ended,
+            action_pending=action_pending,
         )
         self._append_turn(
             "assistant", reply_text or "（无文本回复）", memory_id=memory_id, outcome=outcome
@@ -337,6 +381,20 @@ class ProcessingPipeline:
         except Exception:  # noqa: BLE001 - logging must never break processing
             log.exception("failed to write hit_log")
         self._processed += 1
+
+        # 0040：同步链路（包/对话/日志）收尾完毕后再派发后台 agent，带已播报的
+        # 回复供一致性对齐；action_wait_ms>0 仅用于测试注入的确定性等待。
+        if action_pending:
+            background = self._spawn_background_agent(
+                text, reply_text,
+                history_for_agent if history_for_agent is not None else history,
+            )
+            try:
+                wait_ms = float(self._config["pipeline"].get("action_wait_ms") or 0)
+            except (TypeError, ValueError):
+                wait_ms = 0.0
+            if background is not None and wait_ms > 0:
+                background.join(wait_ms / 1000.0)
 
         return ProcessResult(
             input_text=text,
@@ -365,9 +423,16 @@ class ProcessingPipeline:
         expression: dict | None = None,
         memory_id: int | None = None,
         ts: float | None = None,
+        stage: str = protocol.STAGE_REPLY,
+        action_pending: bool = False,
     ) -> dict:
-        """Design §8 reply.package (+0012a expression); invalid action/expression
-        specs are dropped, not sent."""
+        """Design §8 reply.package (+0012a expression, +0040 两段式 stage/action_pending);
+        invalid action/expression specs are dropped, not sent.
+
+        - ``stage="reply"``（默认）+ ``action_pending=False``：整包一次到齐（既有行为）；
+        - ``stage="reply"`` + ``action_pending=True``：0040 阶段 1，只带回复，动作稍后补发；
+        - ``stage="action"``：0040 阶段 2（后台补发的动作包，经 /api/pending_actions 下发）。
+        """
         if action is not None:
             errors = action_model.validate_action(action)
             if errors:
@@ -386,6 +451,8 @@ class ProcessingPipeline:
             "action": action,
             "expression": expression,
             "memory_id": memory_id,
+            "stage": stage or protocol.STAGE_REPLY,
+            "action_pending": bool(action_pending),
             "ts": float(ts if ts is not None else self._clock()),
             "tts": {
                 "format": str(tts_cfg.get("format") or protocol.FMT_PCM_S16LE),
@@ -393,6 +460,108 @@ class ProcessingPipeline:
                 "channels": int(tts_cfg.get("channels") or protocol.DEFAULT_CHANNELS),
             },
         }
+
+    # --- 0040 reply-first: background agent + pending action queue ---------------
+
+    def take_pending_actions(self) -> list[dict]:
+        """取走全部后台 agent 补发的待处理动作（取走即清空）；线程安全，绝不抛。"""
+        try:
+            with self._pending_lock:
+                items = list(self._pending_actions)
+                self._pending_actions.clear()
+            return items
+        except Exception:  # noqa: BLE001 - 队列操作绝不影响调用方
+            log.exception("failed to take pending actions")
+            return []
+
+    def pending_action_count(self) -> int:
+        """待处理动作数量（只读，不取走）；供 /api/state 决定何时拉取。"""
+        try:
+            with self._pending_lock:
+                return len(self._pending_actions)
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def _spawn_background_agent(self, text: str, spoken_reply: str,
+                                history: list[dict] | None) -> threading.Thread | None:
+        """后台线程调 agent.handle_miss 补动作；结果进 _pending_actions。
+        任务异常一律吞掉（记日志），绝不影响主链路。返回线程引用（供测试注入等待）。"""
+        try:
+            agent = self._ensure_agent()
+        except Exception:  # noqa: BLE001
+            log.exception("background agent unavailable")
+            return None
+        context = {"spoken_reply": spoken_reply, "reply_first": True}
+        # 真实 AgentBrain.handle_miss 没有 context 形参；支持则传 context，
+        # 否则把已播报回复与一致性要求并入 history 尾部（_run_loop 会原样带入 prompt）。
+        kwargs: dict[str, Any] = {"history": history}
+        try:
+            params = inspect.signature(agent.handle_miss).parameters
+            accepts_context = "context" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_context = False
+        if accepts_context:
+            kwargs["context"] = context
+
+        def task() -> None:
+            try:
+                if not accepts_context and spoken_reply:
+                    consistency_tail = [
+                        {"role": "assistant", "content": spoken_reply},
+                        {"role": "user",
+                         "content": "（系统提示）上面你的回复已经说给用户听了，"
+                                    "请生成与这句话一致的动作，不要反驳或改口。"},
+                    ]
+                    kwargs["history"] = list(history or []) + consistency_tail
+                result = agent.handle_miss(text, **kwargs)
+                self._enqueue_pending_action(text, spoken_reply, result)
+            except Exception:  # noqa: BLE001 - 后台任务异常必须吞掉
+                log.exception("background reply-first agent task failed")
+
+        thread = threading.Thread(target=task, name="reply-first-agent", daemon=True)
+        self._bg_threads = [t for t in self._bg_threads if t.is_alive()]
+        self._bg_threads.append(thread)
+        thread.start()
+        return thread
+
+    def _enqueue_pending_action(self, original_text: str, spoken_reply: str,
+                                agent_result: Any) -> None:
+        """把后台 agent 的产出转成阶段 2 待处理项入队（上限 32，超了丢最旧）。"""
+        reply_text, action, expression, memory_id, route_path = _take_agent_result(agent_result)
+        if action is None and expression is None and memory_id is None:
+            return  # agent 没有产出任何可补发的东西
+        if action is not None:
+            # 0027 一致性：agent 造了动作却没建记忆 → 后台补建；失败不影响入队
+            try:
+                memory_id, _ = self._memorize_action(
+                    reply_text=spoken_reply or reply_text, action=action,
+                    expression=expression, memory_id=memory_id,
+                    route_path=route_path, outcome="miss",
+                )
+            except Exception as exc:  # noqa: BLE001
+                log.warning("background action memorize failed: %s", exc)
+        # 复用 package_for_device 校验动作/表情（非法 spec 丢弃），并落阶段 2 语义
+        package = self.package_for_device(
+            text=spoken_reply, action=action, expression=expression,
+            memory_id=memory_id, stage=protocol.STAGE_ACTION, action_pending=False,
+        )
+        item = {
+            "text": original_text,
+            "reply_text": spoken_reply,
+            "action": package["action"],
+            "expression": package["expression"],
+            "memory_id": package["memory_id"],
+            "stage": protocol.STAGE_ACTION,
+            "ts": _to_iso(self._clock()),
+        }
+        with self._pending_lock:
+            while len(self._pending_actions) >= MAX_PENDING_ACTIONS:
+                dropped = self._pending_actions.popleft()
+                log.warning("pending action queue full, dropping oldest: %s",
+                            dropped.get("text"))
+            self._pending_actions.append(item)
 
     # --- conversation / history --------------------------------------------------
 
@@ -521,6 +690,13 @@ class ProcessingPipeline:
             patch["reply_text"] = reply_text
         self._store.update_memory(memory_id, **patch)
         return memory_id, outcome
+
+    def _skip_semantic_for_speed(self) -> bool:
+        """0040：reply_first 快速路径下是否跳过语义层的 LLM 精排（默认跳过）。"""
+        pipeline_cfg = self._config.get("pipeline") or {}
+        if not pipeline_cfg.get("reply_first", False):
+            return False
+        return bool(pipeline_cfg.get("reply_first_skip_semantic_judge", True))
 
     def _semantic_recall(self, text: str) -> tuple[dict[str, Any] | None, str]:
         """0039：三层召回的第 2/3 层。返回 ``(记忆, 命中原因)``；都不中 → ``(None, "")``。

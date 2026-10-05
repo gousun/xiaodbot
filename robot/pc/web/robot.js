@@ -178,7 +178,8 @@ function showError(message) {
   errorTimer = setTimeout(() => { errorLine.hidden = true; }, 8000);
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, opts) {
+  const silent = !!(opts && opts.silent);  // 后台轮询用：失败不弹错误框
   let resp;
   try {
     resp = await fetch(path, {
@@ -187,14 +188,14 @@ async function api(method, path, body) {
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch (err) {
-    showError("网络错误：" + err.message);
+    if (!silent) showError("网络错误：" + err.message);
     throw err;
   }
   let payload = null;
   try { payload = await resp.json(); } catch (err) { payload = null; }
   if (resp.status !== 200 || !payload || payload.ok !== true) {
     const message = payload && payload.error ? payload.error : "HTTP " + resp.status;
-    showError(message);
+    if (!silent) showError(message);
     throw new Error(message);
   }
   return payload;
@@ -806,6 +807,29 @@ async function loadConversationHistory() {
 }
 
 setInterval(() => { api("POST", "/api/idle/tick").then(refreshState).catch(() => {}); }, 60000);
+
+/* ================= 0040 回复优先：延迟动作轮询 ================= */
+
+/* MISS 时先秒回、agent 在后台补动作；补发的动作经 /api/pending_actions 拉取：
+ * 有内容即播放（复用现有动作链路）、在对话区追加一条动作气泡、更新表情。
+ * 轮询失败静默——后台轮询不该弹错误框打扰用户。 */
+async function pollPendingActions() {
+  let data;
+  try {
+    data = await api("GET", "/api/pending_actions", undefined, { silent: true });
+  } catch (err) {
+    return;
+  }
+  (data.actions || []).forEach((item) => {
+    if (item.expression) playExpression(item.expression);
+    if (item.action) {
+      const label = item.action.label || item.action.name || "未命名";
+      addBubble("bot", "（动作：" + label + "）");
+      playAction(item.action);
+    }
+  });
+}
+setInterval(() => { pollPendingActions(); }, 2000);
 
 /* ================= 启动 ================= */
 

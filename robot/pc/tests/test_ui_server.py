@@ -639,5 +639,51 @@ class TestIdleIntervalState(RouterTestCase):
         self.assertEqual(payload["agent"]["idle_interval_sec"], 600)
 
 
+# ---- 0040：待处理动作（GET /api/pending_actions + /api/state 计数） ----
+
+class PendingPipeline(FakePipeline):
+    """带待处理动作队列的假 pipeline。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._pending: list[dict] = [{
+            "text": "讲个笑话", "reply_text": "先聊着", "action": wave_spec(),
+            "expression": None, "memory_id": 7, "stage": "action",
+            "ts": "2026-10-05T00:00:00",
+        }]
+
+    def take_pending_actions(self) -> list[dict]:
+        items, self._pending = self._pending, []
+        return items
+
+    def pending_action_count(self) -> int:
+        return len(self._pending)
+
+
+class TestPendingActions(RouterTestCase):
+    def test_api_pending_actions_returns_and_clears(self):
+        self.ctx["pipeline"] = PendingPipeline()
+        status, payload = self.handle("GET", "/api/pending_actions")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(len(payload["actions"]), 1)
+        self.assertEqual(payload["actions"][0]["stage"], "action")
+        self.assertEqual(payload["actions"][0]["memory_id"], 7)
+        # 取走即清空：第二次为空
+        status, payload = self.handle("GET", "/api/pending_actions")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["actions"], [])
+
+    def test_api_state_reports_pending_count(self):
+        # 旧式 pipeline（无该方法）→ 计数 0，不影响既有 state 结构
+        _, payload = self.handle("GET", "/api/state")
+        self.assertEqual(payload["pending_actions"], 0)
+        self.ctx["pipeline"] = PendingPipeline()
+        _, payload = self.handle("GET", "/api/state")
+        self.assertEqual(payload["pending_actions"], 1)  # 只读计数，不取走
+        _, payload = self.handle("GET", "/api/state")
+        self.assertEqual(payload["pending_actions"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
