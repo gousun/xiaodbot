@@ -51,8 +51,10 @@ DEFAULT_IDLE_INTERVAL_SEC = 600
 # 0040：待处理动作队列上限（超过丢最旧，记日志）
 MAX_PENDING_ACTIONS = 32
 # 0043：人格 idle 进化参数默认值（config 的 persona 段可覆盖）
-PERSONA_IDLE_SECONDS = 1800        # 30 分钟没对话才允许进化
-PERSONA_MAX_REVISIONS_PER_DAY = 3  # 每天最多改进 2~3 次
+PERSONA_IDLE_SECONDS = 1800        # 旧闸门（30 分钟无对话）——0055 后已不再作为触发条件，保留常量兼容旧配置
+# 0055（用户要求）：人格进化改为**累计满这么多轮对话**后触发（原为 30 分钟无对话）。
+PERSONA_EVOLVE_EVERY_TURNS = 200
+PERSONA_MAX_REVISIONS_PER_DAY = 3  # 每天最多改进 2~3 次（仍是独立闸门）
 PERSONA_MAX_CHARS = 400            # 进化输出超过该长度直接丢弃
 
 
@@ -129,7 +131,8 @@ def _normalize_config(raw: Mapping[str, Any] | None) -> dict:
     pipeline_cfg.setdefault("reply_first_skip_semantic_judge", True)
     # 0043 人格 idle 进化：30 分钟没对话才进化、每天最多 3 次、输出超 400 字丢弃
     persona = dict(raw.get("persona") or {})
-    persona.setdefault("idle_seconds", PERSONA_IDLE_SECONDS)
+    persona.setdefault("evolve_every_turns", PERSONA_EVOLVE_EVERY_TURNS)  # 0055：按轮次触发
+    persona.setdefault("idle_seconds", PERSONA_IDLE_SECONDS)  # 兼容旧配置，已不作闸门
     persona.setdefault("max_revisions_per_day", PERSONA_MAX_REVISIONS_PER_DAY)
     persona.setdefault("max_chars", PERSONA_MAX_CHARS)
     return {
@@ -1022,20 +1025,20 @@ class ProcessingPipeline:
 
         绝不抛：organize 与主链路不受任何影响。"""
         cfg = self._config.get("persona") or {}
-        idle_seconds = max(0, _cfg_int(cfg, "idle_seconds", PERSONA_IDLE_SECONDS))
+        idle_seconds = max(0, _cfg_int(cfg, "idle_seconds", PERSONA_IDLE_SECONDS))  # 已不再作闸门（保留读取，兼容旧配置）
         max_per_day = max(0, _cfg_int(cfg, "max_revisions_per_day", PERSONA_MAX_REVISIONS_PER_DAY))
         max_chars = max(0, _cfg_int(cfg, "max_chars", PERSONA_MAX_CHARS))
         now_dt = _parse_iso_dt(now_iso) or datetime.now()
 
-        # 闸门 1：必须 30 分钟没对话（任何一条 user/assistant 轮都算"对话"）
+        # 闸门 1（0055，用户要求）：**自上次修订以来累计满 evolve_every_turns 轮对话**
+        # 才进化。原实现是"距最近一条对话满 idle_seconds（30 分钟）"，现改为按轮次触发。
+        every_turns = max(1, _cfg_int(cfg, "evolve_every_turns", PERSONA_EVOLVE_EVERY_TURNS))
         try:
-            last_turns = self._store.recent_turns(limit=1)
-        except Exception:  # noqa: BLE001 - 读不到对话记录就当没有
-            last_turns = []
-        if last_turns:
-            last_dt = _parse_iso_dt(str(last_turns[0].get("ts") or ""))
-            if last_dt is not None and (now_dt - last_dt).total_seconds() < idle_seconds:
-                return None
+            turns_since = self._store.turns_since_last_persona_revision()
+        except Exception:  # noqa: BLE001 - 统计失败就跳过本次进化
+            turns_since = 0
+        if turns_since < every_turns:
+            return None
 
         # 闸门 2：每日修订上限（persona_revision 日志计数）
         midnight = datetime.combine(now_dt.date(), datetime.min.time()).isoformat(timespec="seconds")

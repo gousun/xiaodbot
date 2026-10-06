@@ -1205,25 +1205,27 @@ class TestPersona(PipelineTestCase):
         self.assertEqual(len(reply.calls), 1)
         self.assertEqual(reply.calls[0]["persona"], DEFAULT_PERSONA)
 
-    def test_persona_evolution_skipped_within_30_minutes(self):
-        # 最近一条对话在 29 分钟前 → 不进化（LLM 一次都不调）
+    def test_persona_evolution_skipped_below_turn_threshold(self):
+        # 0055：触发条件是"累计满 evolve_every_turns 轮"（默认 200）。
+        # 这里只有 1 轮对话 → 不足阈值，不进化（LLM 一次都不调）。
+        # 注意：**不再**用"只过了 29 分钟"来表达跳过——时间已不是闸门。
         self.store.append_turn("user", "刚聊过")
-        self.backdate_last_turn(seconds_ago=29 * 60)
         llm = FakePersonaLLM(chunks=["新人格"])
         self.pipeline(agent=FakeAgent(), persona_llm=llm).maybe_run_idle(now=time.time())
         self.assertEqual(llm.prompts, [])
         self.assertEqual(self.store.get_persona()["text"], DEFAULT_PERSONA)
         self.assertEqual(self.store.get_persona()["revision"], 0)
 
-    def test_persona_evolution_runs_after_31_minutes(self):
-        # 最近一条对话在 31 分钟前 → 进化，且 organize 照常（互不阻塞）
+    def test_persona_evolution_runs_after_enough_turns(self):
+        # 0055：触发条件已从「30 分钟无对话」改为「累计满 N 轮对话」。
+        # 这里把阈值降到 1 轮来验证进化链路本身，且 organize 照常（互不阻塞）
         self.store.ensure_path("greeting")
         self.store.create_memory("greeting", "问好", keywords="你好", reply_text="你好呀")
         self.store.append_turn("user", "很久以前聊过")
         self.backdate_last_turn(seconds_ago=31 * 60)
         llm = FakePersonaLLM(chunks=["改进后的人格"])
         agent = FakeAgent()
-        self.pipeline(agent=agent, persona_llm=llm).maybe_run_idle(now=time.time())
+        self.pipeline(agent=agent, persona_llm=llm, config={"persona": {"evolve_every_turns": 1}}).maybe_run_idle(now=time.time())
         self.assertEqual(len(llm.prompts), 1)
         self.assertEqual(len(agent.organize_calls), 1)
         # prompt 里必须带现有人格、记忆摘要和防漂移硬约束
@@ -1238,7 +1240,7 @@ class TestPersona(PipelineTestCase):
         self.store.append_turn("user", "很久以前聊过")
         self.backdate_last_turn(seconds_ago=31 * 60)
         llm = FakePersonaLLM(chunks=["改进后的人格"])
-        self.pipeline(agent=FakeAgent(), persona_llm=llm).maybe_run_idle(now=time.time())
+        self.pipeline(agent=FakeAgent(), persona_llm=llm, config={"persona": {"evolve_every_turns": 1}}).maybe_run_idle(now=time.time())
         data = self.store.get_persona()
         self.assertEqual(data["text"], "改进后的人格")
         self.assertEqual(data["revision"], 1)
@@ -1251,7 +1253,7 @@ class TestPersona(PipelineTestCase):
         self.store.set_persona("v2")
         self.store.set_persona("v3")
         llm = FakePersonaLLM(chunks=["第 4 版"])
-        self.pipeline(agent=FakeAgent(), persona_llm=llm).maybe_run_idle(now=time.time())
+        self.pipeline(agent=FakeAgent(), persona_llm=llm, config={"persona": {"evolve_every_turns": 1}}).maybe_run_idle(now=time.time())
         self.assertEqual(llm.prompts, [])
         self.assertEqual(self.store.get_persona()["text"], "v3")
         self.assertEqual(self.store.get_persona()["revision"], 3)
@@ -1277,7 +1279,7 @@ class TestPersona(PipelineTestCase):
         self.store.append_turn("user", "很久以前聊过")
         self.backdate_last_turn(seconds_ago=31 * 60)
         llm = FakePersonaLLM(chunks=["超" * 401])
-        self.pipeline(agent=FakeAgent(), persona_llm=llm).maybe_run_idle(now=time.time())
+        self.pipeline(agent=FakeAgent(), persona_llm=llm, config={"persona": {"evolve_every_turns": 1}}).maybe_run_idle(now=time.time())
         self.assertEqual(self.store.get_persona()["text"], DEFAULT_PERSONA)
         self.assertEqual(self.store.get_persona()["revision"], 0)
 
@@ -1387,7 +1389,7 @@ class TestIdleContextCompress(PipelineTestCase):
         reply = CompressReply(error=RuntimeError("摘要 LLM 炸了"))
         agent = FakeAgent()
         persona_llm = FakePersonaLLM(chunks=["改进后的人格"])
-        pipeline = self.pipeline(agent=agent, reply=reply, persona_llm=persona_llm)
+        pipeline = self.pipeline(agent=agent, reply=reply, persona_llm=persona_llm, config={"persona": {"evolve_every_turns": 1}})
         result = pipeline.maybe_run_idle(now=time.time())  # 不抛
         self.assertEqual(result["context_compressed"], False)
         self.assertEqual(self.store.get_context_summary()["covered_until"], 0)
@@ -1481,7 +1483,7 @@ class TestImplicitFactScan(PipelineTestCase):
         agent = ScanAgent(extract_error=RuntimeError("隐式提取炸了"))
         reply = CompressReply(summary="合并后的摘要")
         persona_llm = FakePersonaLLM(chunks=["改进后的人格"])
-        pipeline = self.pipeline(agent=agent, reply=reply, persona_llm=persona_llm)
+        pipeline = self.pipeline(agent=agent, reply=reply, persona_llm=persona_llm, config={"persona": {"evolve_every_turns": 1}})
         result = pipeline.maybe_run_idle(now=time.time())  # 不抛
         self.assertEqual(result["implicit_facts_created"], 0)
         self.assertEqual(len(agent.organize_calls), 1)           # organize 照常
@@ -1500,3 +1502,34 @@ class TestImplicitFactScan(PipelineTestCase):
         self.assertEqual(agent.extract_calls, [])
         self.assertEqual(self.store.get_fact_scan()["scanned_until"], 0)
         self.assertEqual(result["implicit_facts_created"], 0)
+
+
+class TestPersonaTurnTrigger(PipelineTestCase):
+    """0055：人格进化触发条件已从「30 分钟无对话」改为「累计满 N 轮对话」
+    （persona.evolve_every_turns，默认 200）。本类专门锁住这个语义。"""
+
+    def test_reaches_threshold_triggers_evolution(self):
+        for i in range(3):
+            self.store.append_turn("user", "第%d轮" % i)
+        llm = FakePersonaLLM(chunks=["改进后的人格"])
+        self.pipeline(agent=FakeAgent(), persona_llm=llm,
+                      config={"persona": {"evolve_every_turns": 3}}).maybe_run_idle(now=time.time())
+        self.assertEqual(len(llm.prompts), 1)
+        self.assertEqual(self.store.get_persona()["text"], "改进后的人格")
+
+    def test_one_short_of_threshold_does_not_trigger(self):
+        for i in range(2):
+            self.store.append_turn("user", "第%d轮" % i)
+        llm = FakePersonaLLM(chunks=["改进后的人格"])
+        self.pipeline(agent=FakeAgent(), persona_llm=llm,
+                      config={"persona": {"evolve_every_turns": 3}}).maybe_run_idle(now=time.time())
+        self.assertEqual(llm.prompts, [])
+        self.assertEqual(self.store.get_persona()["revision"], 0)
+
+    def test_turns_since_last_revision_counts_from_last_run(self):
+        for i in range(5):
+            self.store.append_turn("user", "第%d轮" % i)
+        self.assertEqual(self.store.turns_since_last_persona_revision(), 5)
+        self.store.set_persona("v1")          # 记一次修订
+        self.store.append_turn("user", "修订后的一轮")
+        self.assertEqual(self.store.turns_since_last_persona_revision(), 1)

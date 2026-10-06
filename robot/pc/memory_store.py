@@ -114,7 +114,10 @@ CREATE TABLE IF NOT EXISTS persona (
 CREATE TABLE IF NOT EXISTS persona_revision (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   revision INTEGER NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  -- 0055：修订发生时的对话 id 水位线。用**对话 id** 而不是时间戳判断"上次修订后
+  -- 又聊了多少轮"——时间戳只有秒级精度，同一秒内写入的轮次会被漏计（实测出现过）。
+  turn_id INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS fact_scan (
   id INTEGER PRIMARY KEY CHECK(id = 1),
@@ -1005,6 +1008,49 @@ class MemoryStore:
         except Exception:  # noqa: BLE001 - 回收失败绝不影响调用方
             return 0
 
+    def _ensure_persona_turn_id_column(self) -> None:
+        """0055：老库迁移——persona_revision 缺少 turn_id 列时自动补上（幂等、自愈）。"""
+        try:
+            cols = [r[1] for r in self._conn.execute("PRAGMA table_info(persona_revision)")]
+            if "turn_id" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE persona_revision ADD COLUMN turn_id INTEGER NOT NULL DEFAULT 0"
+                )
+                self._conn.commit()
+        except Exception:  # noqa: BLE001 - 迁移失败不影响主流程
+            pass
+
+    def _max_turn_id(self) -> int:
+        """当前最大对话 id（无则 0）。"""
+        try:
+            row = self._conn.execute("SELECT COALESCE(MAX(id), 0) FROM conversation").fetchone()
+            return int(row[0]) if row else 0
+        except Exception:  # noqa: BLE001
+            return 0
+
+    def turns_since_last_persona_revision(self) -> int:
+        """0055：自上次人格修订以来累计的**对话轮数**（从未修订过则算全部）。
+
+        用户要求人格进化改为"累计 200 轮后触发"（原为"30 分钟无对话"）。
+        **按对话 id 水位线判断，不用时间戳**——时间戳只有秒级精度，修订后同一秒内
+        写入的轮次会被漏计（实测：修订后又聊 199 轮，按时间戳算出来仍是 0）。
+        任何异常返回 0（调用方据此跳过本次进化，安全）。
+        """
+        self._check_open()
+        try:
+            self._ensure_persona_turn_id_column()
+            row = self._conn.execute(
+                "SELECT turn_id FROM persona_revision ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            since = int(row[0]) if row and row[0] is not None else 0
+            cur = self._conn.execute(
+                "SELECT COUNT(*) FROM conversation WHERE id > ?", (since,)
+            )
+            found = cur.fetchone()
+            return int(found[0]) if found else 0
+        except Exception:  # noqa: BLE001 - 统计失败当作不足阈值
+            return 0
+
     def recent_agent_jobs(self, limit: int = 20) -> list[dict[str, Any]]:
         self._check_open()
         with self._lock:
@@ -1205,8 +1251,8 @@ class MemoryStore:
                 )
             if log_revision:
                 self._conn.execute(
-                    "INSERT INTO persona_revision (revision, created_at) VALUES (?, ?)",
-                    (revision, now),
+                    "INSERT INTO persona_revision (revision, created_at, turn_id) VALUES (?, ?, ?)",
+                    (revision, now, self._max_turn_id()),
                 )
             self._conn.commit()
         return {"text": text, "revision": revision, "updated_at": now}
