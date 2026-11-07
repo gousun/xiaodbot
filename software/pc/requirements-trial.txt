@@ -1,0 +1,2 @@
+# Trial camera JPEG orientation normalization (only required for --camera-rotation 180).
+Pillow>=11,<13

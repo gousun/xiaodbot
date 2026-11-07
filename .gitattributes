@@ -1,0 +1,17 @@
+# Normalize source text in Git; preserve Windows script checkout endings.
+* text=auto
+*.py text eol=lf
+*.c text eol=lf
+*.h text eol=lf
+*.js text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Preserve design assets exactly, including text-form CAD exports.
+/3d/** -text
+/pcb/** -text

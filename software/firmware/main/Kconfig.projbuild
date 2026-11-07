@@ -1,0 +1,4 @@
+# Production has one wake backend. Keep this internal symbol for existing sdkconfigs.
+config SPHERIBOT_WAKE_USE_MULTINET
+    bool
+    default y

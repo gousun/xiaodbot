@@ -1,0 +1,4 @@
+# Optional host-side WebRTC transport for JPEG DataChannel camera frames.
+aiortc==1.15.0
+av==17.1.0
+pylibsrtp==1.0.0

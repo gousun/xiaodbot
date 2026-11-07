@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小D控制台</title>
+<link rel="icon" type="image/x-icon" href="favicon.ico?v=xiaod-v1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-debug-page="conversation">
+<header id="status-bar">
+  <span class="brand">小D控制台</span>
+  <span class="status-item"><span id="runtime-dot" class="dot offline"></span><span id="runtime-label">连接中</span></span>
+  <span class="status-item" id="hybrid-mode-state">混合 · 云端对话与语音 / 本地动作协调与记忆整理</span>
+  <span id="restart-required" class="status-item warn" hidden="">配置已保存 · 需重启</span>
+
+  <span class="status-item debug-live-status" data-debug-device-status="">设备 · 读取中</span>
+  <span class="status-item debug-live-status" data-debug-voice-status="">语音 · 读取中</span>
+  <span class="status-item" id="queue-label">队列 —</span>
+
+  <label class="status-item" hidden=""> 骨架</label>
+  <button id="stop-btn" type="button" class="danger-btn">急停</button>
+
+
+
+
+</header>
+
+<main id="debug-workspace">
+  <nav id="debug-nav" aria-label="控制台导航"><button type="button" data-debug-page="conversation" aria-current="page">对话</button><button type="button" data-debug-page="devices">设备</button><button type="button" data-debug-page="people">人物</button><button type="button" data-debug-page="integrations">功能</button><button type="button" data-debug-page="settings">设置</button></nav>
+
+
+
+
+
+<section id="conversation-page" class="workspace-page conversation-layout"><section id="chat-panel">
+
+    <div class="panel-head"><div><h1>对话</h1><p id="turn-status" class="subtle">准备就绪</p></div></div>
+    <div id="history" aria-live="polite" aria-relevant="additions text"></div>
+    <form id="input-form" autocomplete="off">
+      <input id="text-input" type="text" aria-label="发送给小D" placeholder="输入消息，回车发送" maxlength="200">
+      <button id="send-btn" type="submit">发送</button>
+    </form>
+  </section><aside id="side-panel">
+    <div class="inspector-head"><div><h2>对话详情</h2><p id="selected-turn-label" class="subtle">选择一轮查看详情</p></div><span id="selected-turn-id" class="mono"></span></div>
+    <div class="tab-list" role="tablist" aria-label="检查器面板">
+      <button type="button" role="tab" aria-selected="true" data-tab="route">动作</button><button type="button" role="tab" aria-selected="false" data-tab="metrics">性能</button>
+    </div>
+    <section class="tab-content active" data-panel="route" id="route-panel"><div id="action-diagnostics" class="action-diagnostics empty-state">选择具体请求后显示动作诊断</div></section>
+    <section class="tab-content" data-panel="metrics" id="metrics-panel"><div id="metrics-view" class="empty-state">等待请求数据</div></section>
+
+
+
+    <details class="memory-candidate-panel"><summary id="memory-summary">对话记忆</summary><p class="subtle">明确要求记住时使用原有记忆工具；普通对话由本地模型判断是否值得长期保存并分类。需先确认人物归属。</p><div id="memory-candidates">暂无候选</div></details>
+  </aside></section><section id="integrations-page" class="workspace-page integrations-page" hidden><header class="settings-heading"><div><h1>接入功能</h1><p class="subtle">选择哪些外部功能可以与小D互动，开关自动保存、立即生效。</p></div></header><div class="integration-cards"><section class="card"><div class="integration-card-heading"><h2>Codex 唤醒</h2><label class="integration-toggle"><input type="checkbox" role="switch" id="feature-codex_wake" aria-label="Codex 唤醒" disabled><span id="feature-state-codex_wake">读取中</span></label></div><p class="subtle">任务本轮结束或需要确认权限时，唤醒小D并通过云端对话告诉你。关闭期间的通知不再补发。</p></section><section class="card"><div class="integration-card-heading"><h2>电脑音乐控制</h2><label class="integration-toggle"><input type="checkbox" role="switch" id="feature-computer_music" aria-label="电脑音乐控制" disabled><span id="feature-state-computer_music">读取中</span></label></div><p class="subtle">允许小D通过工具控制这台电脑音乐的上一首、下一首和暂停。</p></section><section class="card"><div class="integration-card-heading"><h2>物联网接入</h2><label class="integration-toggle"><input type="checkbox" role="switch" id="feature-iot_devices" aria-label="物联网接入" disabled><span id="feature-state-iot_devices">读取中</span></label></div><p class="subtle">允许已登记设备发送消息、唤醒小D。关闭不影响蓝牙配网；设备未确认的消息可能在重新开启后重试。</p></section></div><p id="integrations-status" class="subtle" role="status">正在读取功能状态…</p><p class="subtle">关闭后阻止新的操作和唤醒，已经开始的当前回复会继续完成。</p><section id="integration-iot" class="card"><h2>蓝牙物联网设备</h2>
+<p class="subtle">设备有消息时连接机器人，收到入队确认后断开。首次连接后填写资料及设备配对密钥，登记后可唤醒小D，结合设备数据自然交流。机器人需要连接本机服务；离线时设备保留消息并重试。</p>
+<p id="iot-status" role="status">正在读取设备…</p>
+<form id="iot-register-form">
+<label>待登记设备<select id="iot-pending"><option value="">等待新设备连接</option></select></label>
+<label>设备名称<input id="iot-name" maxlength="40" required placeholder="例如：书房温度计"></label>
+<label>位置<input id="iot-location" maxlength="40" placeholder="例如：书房"></label>
+<label>设备类型<select id="iot-category"><option value="environment">温湿度</option><option value="contact">门窗</option><option value="motion">人体感应</option><option value="appliance">家电／工作完成</option><option value="button">按钮／呼叫器</option><option value="alarm">报警器</option><option value="custom">自定义字段</option></select></label>
+<label>设备配对密钥<input id="iot-key" type="password" autocomplete="off" maxlength="64" required placeholder="设备随附的64位十六进制密钥"></label>
+<p id="iot-fields" class="subtle"></p><button id="iot-register" type="submit">登记并允许提醒</button>
+</form><h3>已登记设备</h3><div id="iot-devices"></div><h3>最近消息</h3><div id="iot-events"></div>
+</section>
+</section><section id="devices-page" class="workspace-page card-grid" hidden=""><section class="device-camera-card card" aria-labelledby="device-camera-title">
+          <div class="device-camera-heading">
+            <h3 id="device-camera-title">摄像头</h3>
+            <span id="device-camera-status" class="camera-phase" role="status">读取状态中…</span>
+          </div>
+          <div class="device-camera-controls">
+            <button id="device-camera-start" type="button" disabled="">开始预览</button>
+            <button id="device-camera-stop" type="button" disabled="">停止预览</button>
+            <span id="device-camera-meta" class="subtle" role="status">图像仅临时缓存，处理方式见当前模式状态</span>
+          </div>
+          <div class="device-camera-view">
+            <img id="device-camera-image" alt="小D 摄像头低帧率预览" hidden="">
+            <span id="device-camera-placeholder">预览已停止</span>
+          </div>
+        </section><section class="device-voice-card card" aria-labelledby="device-voice-title">
+          <div class="device-voice-heading">
+            <h3 id="device-voice-title">语音与音量</h3>
+            <span id="device-voice-phase" class="voice-phase" role="status">读取状态中…</span>
+          </div>
+          <p class="device-voice-note subtle">说「小第小弟」唤醒，或使用下方按钮测试设备麦克风和扬声器。</p>
+          <div class="device-voice-settings" aria-label="当前会话状态"><span id="device-voice-session" role="status">会话：读取中…</span><span id="device-voice-endpoint-status" role="status">句尾检测：读取中…</span></div>
+          <div class="device-voice-controls">
+            <label>录音时长
+              <select id="device-voice-duration"><option value="3000" selected="">3 秒</option><option value="5000">5 秒</option><option value="8000">8 秒</option></select>
+            </label>
+            <button id="device-voice-asr" type="button" disabled="">设备录音并识别</button>
+            <button id="device-voice-conversation" type="button" disabled="">设备录音并对话</button>
+            <input id="device-voice-text" type="text" maxlength="500" placeholder="输入试听文本" aria-label="设备 TTS 试听文本">
+            <button id="device-voice-speak" type="button" disabled="">设备扬声器播放</button>
+            <button id="device-voice-stop" type="button" disabled="">停止语音</button>
+          </div>
+
+          <p id="device-voice-capability" class="subtle" role="status">正在读取设备语音能力…</p>
+          <details class="voice-diagnostics"><summary>语音诊断</summary><div class="device-voice-stream" aria-live="polite">
+            <p class="device-voice-streaming">传输：<span id="device-voice-streaming">—</span></p>
+            <div><b>录音已收</b><span><span id="device-voice-capture-bytes">—</span> 字节 · <span id="device-voice-capture-chunks">—</span> 块</span></div>
+            <div><b>播放已送</b><span><span id="device-voice-sent-bytes">—</span> 字节 · <span id="device-voice-sent-chunks">—</span> 块</span></div>
+            <div><b>首块送达</b><span id="device-voice-first-audio">—</span></div>
+            <div><b>合成流 EOF</b><span id="device-voice-tts-finished">—</span></div>
+            <div><b>识别上传</b><span id="device-voice-asr-upload">—</span></div>
+            <div><b>首个识别结果</b><span id="device-voice-asr-partial">—</span></div>
+            <div><b>收音后识别等待</b><span id="device-voice-asr-wait">—</span></div>
+            <div><b>回复等待</b><span id="device-voice-reply-wait">—</span></div>
+          </div><div class="device-voice-results">
+            <div><b>识别文本</b><p id="device-voice-transcript" class="voice-result">—</p></div>
+            <div><b>对话回复</b><p id="device-voice-reply" class="voice-result">—</p></div>
+            <div><b>错误</b><p id="device-voice-error" class="voice-result voice-error">—</p></div>
+          </div></details>
+
+        </section></section><section id="people-page" class="workspace-page card-grid" hidden=""><section class="device-enroll-card card" aria-labelledby="device-enroll-title">
+          <div class="device-voice-heading">
+            <h3 id="device-enroll-title">小D 人脸识别与引导录入</h3>
+            <span id="svc-state" class="voice-phase" role="status">读取中…</span>
+          </div>
+          <p class="subtle">先说唤醒词，保持会话开启，再在这里填写资料并手动开启录入，随后按语音提示采集一张合格正脸。录入期间请保持镜头前只有本人；可随时取消。</p>
+          <details><summary>会话诊断</summary>
+          <dl class="kv">
+
+            <dt>epoch / 连接代</dt><dd id="svc-epoch">—</dd>
+            <dt>轮次</dt><dd id="svc-turn">—</dd>
+            <dt>前台占用</dt><dd id="svc-foreground">—</dd>
+            <dt>帧（发出/丢弃）</dt><dd id="svc-frames">—</dd>
+            <dt>轮写入 / 失败</dt><dd id="svc-writes">—</dd>
+            <dt>记忆 / 人脸</dt><dd id="svc-features">—</dd>
+          </dl>
+          </details>
+          <p id="svc-reasons" class="subtle" role="status"></p>
+          <h3>主人（管理员）录入</h3>
+          <p class="subtle">由控制台手动开启。保持镜头前只有本人，开始后按语音提示正对镜头，采集一张合格正脸。</p>
+          <div class="device-voice-controls">
+            <input id="owner-name" type="text" maxlength="32" placeholder="主人的姓名" aria-label="主人的姓名">
+            <button id="owner-enroll-start" type="button">录入主人</button>
+          </div>
+          <h3>其他人物录入</h3>
+          <div class="device-voice-controls">
+            <input id="enroll-name" type="text" maxlength="32" placeholder="姓名" aria-label="录入姓名">
+            <input id="enroll-relationship" type="text" maxlength="32" placeholder="与主人的关系，如家人、朋友" aria-label="与主人的关系">
+            <button id="enroll-start" type="button">开始录入人物</button>
+            <button id="enroll-cancel" type="button" disabled="">取消录入</button>
+            <span id="enroll-state" role="status">空闲</span>
+          </div>
+
+          <details><summary>录入详情</summary><dl class="kv">
+            <dt>当前姿态</dt><dd id="enroll-pose">—</dd>
+            <dt>已完成角度</dt><dd id="enroll-angles">—</dd>
+            <dt>头部所有权</dt><dd id="enroll-head">—</dd>
+            <dt>清理待完成</dt><dd id="enroll-cleanup">—</dd>
+            <dt>原因</dt><dd id="enroll-reason">—</dd>
+          </dl></details>
+          <h3>已录入人物</h3>
+          <p class="subtle">查看人物资料、录入时间与各角度模板数量；修改后点击保存。</p>
+          <div id="face-persons" aria-live="polite">正在读取人物资料…</div>
+          <div id="log" class="subtle" role="log" aria-live="polite">等待…</div>
+        </section><section class="device-enroll-card card" aria-labelledby="attribution-title">
+          <div class="device-voice-heading">
+            <h3 id="attribution-title">记忆归属确认</h3>
+            <span id="attr-state" class="voice-phase" role="status">未确认</span>
+          </div>
+          <p class="subtle">也可以直接说「记忆归属给我」，再念出已录入姓名并说「确认」。归属表示您自己选择这段对话/明确事实的记忆归属对象，不是声纹识别或身份验证。此面板不显示底层令牌。</p>
+          <dl class="kv">
+            <dt>归属状态</dt><dd id="attr-result">未确认</dd>
+            <dt>归属对象</dt><dd id="attr-person">—</dd>
+
+
+          </dl>
+          <div class="device-voice-controls">
+            <button id="attr-start" type="button">开始归属确认</button>
+            <button id="attr-cancel" type="button" disabled="">取消归属</button>
+          </div>
+          <div class="device-voice-controls">
+            <input id="attr-name" type="text" maxlength="64" placeholder="已录入姓名" aria-label="归属对象姓名">
+            <button id="attr-confirm" type="button">确认归属</button>
+            <span id="attr-prompt" role="status"></span>
+          </div>
+        </section></section><section id="settings-page" class="workspace-page settings-page" hidden>
+ <header class="settings-heading"><div><h1>设置</h1><p class="subtle">管理模型接口、语音、人格和机器人网络。</p></div><span id="settings-restart-state" class="warn" role="status"></span></header>
+ <nav class="settings-shortcuts" aria-label="设置分类"><a href="#settings-models">模型与 API</a><a href="#settings-speech">语音与对话</a><a href="#settings-personality">人格</a><a href="#settings-context">联网与时间</a><a href="#settings-network">网络配网</a><a href="#settings-firmware">固件升级</a><a href="#settings-service">服务</a></nav>
+ <section id="settings-models"><h2>模型与 API</h2><p class="subtle">主对话及语音 API 保存后重启服务生效；辅助模型可直接测试并应用。密钥不回显，留空保留原值。</p><div id="settings-api-forms" class="settings-grid"><section class="card" id="assistant-model-panel" aria-labelledby="assistant-model-title">
+  <form id="assistant-model-form">
+    <h3 id="assistant-model-title">辅助模型接口</h3>
+    <p class="subtle">用于情绪动作协调、上下文指代、记忆检索及普通对话记忆判断。保存会结束当前对话；主对话和语音保持现有配置。</p>
+    <label>接入类型 <select id="assistant-provider"><option value="local">本地 / 局域网模型</option><option value="cloud">云端 API</option></select></label>
+    <label>服务地址（Base URL）<input id="assistant-base-url" type="url" required maxlength="500" placeholder="http://127.0.0.1:8081/v1"></label>
+    <label>模型名称<input id="assistant-model-name" required maxlength="160" placeholder="xiaod-action"></label>
+    <label>API Key<input id="assistant-api-key" type="password" maxlength="2048" autocomplete="new-password" placeholder="本地无鉴权可留空"></label>
+    <p id="assistant-key-state" class="subtle"></p>
+    <div class="assistant-model-actions"><button id="assistant-primary-cloud" type="button">使用主对话云端配置</button><button id="assistant-test" type="button">测试连接</button><button id="assistant-save" type="submit">保存并应用</button><button id="assistant-close" type="button">重新读取</button></div>
+    <p id="assistant-model-status" role="status" aria-live="polite"></p>
+  </form>
+</section></div></section>
+ <section id="settings-speech"><h2>语音与对话</h2><div class="settings-grid"><div id="settings-behavior"></div><section class="card"><h3>机器人音量</h3><p class="subtle">设备在线时调整，确认后立即生效。</p>          <div class="device-voice-volume">
+            <label for="device-voice-volume">ESP 扬声器音量</label>
+            <input id="device-voice-volume" type="range" min="0" max="100" step="1" value="50" disabled="">
+            <output id="device-voice-volume-value" for="device-voice-volume">等待设备确认</output>
+            <span id="device-voice-volume-status" role="status">正在读取设备音量…</span>
+          </div></section></div></section>
+ <section id="settings-personality" class="card"><button id="persona-btn" type="button" hidden>人格</button><div id="persona-editor-backdrop" class="persona-editor-backdrop" hidden=""></div>
+<section id="persona-editor" class="persona-editor" data-inline="true" aria-labelledby="persona-editor-title" aria-describedby="persona-editor-help" tabindex="-1" hidden="">
+  <div class="persona-editor-head">
+    <div>
+      <h2 id="persona-editor-title">人格</h2>
+      <p id="persona-editor-version" class="persona-editor-meta">正在读取…</p>
+    </div>
+    <button id="persona-editor-close" hidden type="button" aria-label="关闭人格编辑">关闭</button>
+  </div>
+  <p id="persona-editor-help" class="persona-editor-help">编辑小D的表达方式与相处风格。保存后从下一轮对话生效。</p>
+  <label class="persona-editor-label" for="persona-editor-text">完整人格内容</label>
+  <textarea id="persona-editor-text" rows="18" aria-describedby="persona-editor-count persona-editor-help" spellcheck="true" disabled=""></textarea>
+  <div class="persona-editor-info">
+    <span id="persona-editor-count" aria-live="polite">0 / 8000 字</span>
+    <span id="persona-editor-dirty" role="status" aria-live="polite">尚未加载</span>
+  </div>
+  <div class="persona-editor-actions">
+    <button id="persona-editor-save" type="button" class="persona-primary" disabled="">保存人格</button>
+    <button id="persona-editor-revert" type="button" disabled="">撤销修改</button>
+    <button id="persona-editor-check" type="button">检查最新版本</button>
+    <button id="persona-editor-reload" type="button" hidden="">加载最新人格并放弃草稿</button>
+  </div>
+  <p id="persona-editor-status" class="persona-editor-status" role="status" aria-live="polite"></p>
+</section></section>
+ <section id="settings-context"><h2>联网与时间</h2><div id="settings-context-forms" class="settings-grid"></div></section>
+ <section id="settings-network"><h2>机器人网络</h2><details class="provisioning-card card" open="">
+          <summary>蓝牙配网</summary>
+          <label>SSID<input id="wifi-ssid" type="text" autocomplete="off" maxlength="64"></label>
+          <label>密码<input id="wifi-password" type="password" autocomplete="new-password" maxlength="128"></label>
+
+
+
+
+
+          <p class="subtle">PC 会自动发现并连接已配对的机器人，无需选择浏览器蓝牙设备。机器人离线约三十秒后开放蓝牙，或长按设备按键五秒切换。首次在 Windows 蓝牙设置添加机器人、输入屏幕六位码；完成后自动连接。提交后先关闭蓝牙，再连接 Wi-Fi。</p>
+          <label>蓝牙配网使用的 PC 地址<input id="ble-ws-url" type="text" autocomplete="off" maxlength="255" placeholder="留空保留原地址；例如 ws://192.168.31.100:8765"></label>
+          <p><a href="ms-settings:bluetooth">打开 Windows 蓝牙设置</a></p>
+          <button id="ble-connect" type="button">立即重新扫描</button>
+          <button id="ble-submit" type="button" disabled="">通过蓝牙提交上方 Wi‑Fi 配置</button>
+          <p id="ble-result" class="subtle" role="status">尚未连接蓝牙。新配置验证成功才保存，失败恢复原配置。</p>
+        </details></section>
+ <section id="settings-firmware" class="card"><h2>固件无线升级</h2>
+ <p class="subtle">选择机器人的应用固件 .bin。升级会暂停收音、相机及动作，成功重连并核对镜像后才报告完成；请保持机器人供电和局域网连接。</p>
+ <p id="ota-device-info" class="subtle" role="status">正在读取升级能力…</p>
+ <label>应用固件<input id="ota-file" type="file" accept=".bin,application/octet-stream"></label>
+ <p id="ota-file-info" class="subtle"></p>
+ <div class="button-row"><button id="ota-check" type="button">检查设备</button><button id="ota-upload" type="button" disabled>上传并升级</button></div>
+ <progress id="ota-progress" value="0" max="100" aria-label="固件升级进度"></progress>
+ <p id="ota-status" role="status" aria-live="polite">尚未开始升级</p>
+</section>
+ <section id="settings-service" class="card"><h2>服务管理</h2><p class="subtle">需要重启的配置，请关闭服务后重新运行原启动程序。急停保留在控制台顶部。</p>  <button id="shutdown-service-btn" type="button" class="danger-btn">关闭服务</button>
+  <span id="service-shutdown-state" class="status-item" role="status"></span></section>
+</section></main>
+
+
+
+
+
+
+
+
+<div id="error-line" role="status" aria-live="polite" hidden=""></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<script src="robot.js"></script><script src="ble_provision.js"></script><script src="device_voice.js"></script><script src="agent_face.js"></script><script src="device_camera.js"></script><script src="debug_workbench.js"></script><script src="llm_requests.js"></script><script src="console_activity.js"></script><script src="persona.js"></script><script src="memory_candidates.js"></script>
+<script src="service_settings.js"></script><script src="settings.js"></script>
+<script src="firmware_update.js"></script>
+<script src="iot_devices.js"></script><script src="integrations.js"></script>
+</body></html>

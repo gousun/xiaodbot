@@ -1,0 +1,34 @@
+/*!
+ * @file Adafruit_GC9A01A.cpp
+ *
+ * @mainpage GC9A01A TFT Display library for Adafruit_GFX
+ *
+ * @section intro_sec Introduction
+ *
+ * Library to provide GC9A01A display driver support in Adafruit_GFX.
+ *
+ * These displays use SPI to communicate, 4 or 5 pins are required
+ * to interface (RST is optional).
+ *
+ * Adafruit invests time and resources providing this open source code,
+ * please support Adafruit and open-source hardware by purchasing
+ * products from Adafruit!
+ *
+ * @section dependencies Dependencies
+ *
+ * This library depends on <a href="https://github.com/adafruit/Adafruit_GFX">
+ * Adafruit_GFX</a> being present on your system. Please make sure you have
+ * installed the latest version before using this library.
+ *
+ * @section author Author
+ *
+ * Written by Limor "ladyada" Fried for Adafruit Industries.
+ * GC9A01A adaptation by Phil "PaintYourDragon" Burgess.
+ *
+ * @section license License
+ *
+ * BSD license, all text here must be included in any redistribution.
+ *
+ */
+
+Source: https://github.com/adafruit/Adafruit_GC9A01A/blob/master/Adafruit_GC9A01A.cpp

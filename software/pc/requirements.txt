@@ -1,0 +1,17 @@
+# Device WebSocket server and USB provisioning helper.
+# Install with: pip install -r requirements.txt
+websockets>=15.0
+pyserial>=3.5  # USB provisioning helper only
+
+# Optional adapters — install only what you need:
+#   requirements-voice-endpointing.txt   # local CPU Silero VAD + Smart Turn ONNX
+#   faster-whisper>=1.0.0   # local ASR (asr_local.py), pulls in numpy
+#   openai>=1.30.0          # preferred client for LLM / TTS (OpenAI-compatible)
+#   numpy>=1.24.0           # faster resampling in audio_util.py (optional)
+#   edge-tts>=6.1.0         # fallback TTS (tts_cloud.py); also needs ffmpeg on PATH
+
+# Windows native automatic BLE provisioning (PC console).
+bleak==3.0.2; sys_platform == "win32"
+
+# IANA timezone data for console time settings on Windows.
+tzdata==2026.6; sys_platform == "win32"

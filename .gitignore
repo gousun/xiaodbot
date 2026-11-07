@@ -1,27 +1,52 @@
-# Downloaded datasheet references (re-fetchable third-party documents)
-plan/refs/
+# Re-fetchable references
+/plan/refs/
 
-# ---- 本地资产（用户明确要求：3d/ 与 pcb/ 不进 git）----
-/3d/
-/pcb/
+# Local build products and test evidence
+/reports/
+/artifacts/
+build/
+managed_components/
+*.egg-info/
+/小D控制台.exe
+*.orig
+*.rej
+*.bak
 
-# ---- 协作通道运行期产物（协议/设计文档保留，日志与收件箱不入库）----
-.agent-bridge/logs/
-.agent-bridge/tmp/
-.agent-bridge/inbox/
-.agent-bridge/outbox/
-
-# ---- Python ----
+# Python environments and caches
+.venv*/
+venv/
 __pycache__/
 *.pyc
 *.pyo
+.pytest_cache/
 
-# ---- 本地配置与数据库（含密钥，绝不入库）----
-robot/pc/config.json
+# Machine-specific configuration, credentials and data
+/software/pc/config.json
+/software/pc/*.local.json
+/software/pc/config.*-backup.json
+/software/pc/**/*.kwidx*
+/software/pc/**/*.factidx*
 *.db
 *.db-shm
 *.db-wal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+**/demo_identity.h
+sdkconfig
+sdkconfig.old
 
-# ---- 构建产物 ----
-build/
-*.egg-info/
+# Local collaboration history and owner notes
+/.agent-bridge/
+/.workbuddy/
+/HANDOVER.md
+/MAINTENANCE.md
+/software/pc/.agent-bridge-*
+/software/pc/nul*
+
+# 3d/ and pcb/ are project design sources and are intentionally tracked.
+
+# Competition manual and reference PDFs stay local only.
+/document/
+
+~$*.docx

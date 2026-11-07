@@ -1,0 +1,172 @@
+{
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8765
+  },
+  "device": {
+    "host": "0.0.0.0",
+    "port": 8765,
+    "ws_url": "ws://192.168.31.200:8765",
+    "lease_ms": 300,
+    "manual_lease_ms": 300,
+    "device_timeout_ms": 2000,
+    "audio_pcm_enabled": false
+  },
+  "llm": {
+    "base_url": "https://api.deepseek.com",
+    "api_key": "sk-REPLACE_ME",
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "temperature": 0.7,
+    "max_tokens": 200,
+    "system_prompt": "你是履带桌面机器人小D的语音大脑。表达口语、亲切。回答长度按内容需要：简单问题简答，复杂问题可以完整展开，开头先给重点，再按语意自然分句分段，适合语音朗读。闲聊和常识可依据常识或审美自然回答，不必要求记忆证据；不要编造亲口吃过或亲身经历。只在用户个人事实缺少记录时自然说明没查到。屏幕没有嘴只是外观，你可以通过扬声器说话，也可按请求唱短原创歌词。",
+    "thinking": "disabled",
+    "history_turns": 8,
+    "history_window_sec": 600
+  },
+  "agent": {
+    "base_url": "https://api.deepseek.com",
+    "api_key": "sk-REPLACE_ME",
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "temperature": 0.3,
+    "thinking": "disabled",
+    "idle_every_rounds": 50,
+    "max_steps": 5,
+    "history_max_messages": 12,
+    "history_max_chars": 12000,
+    "compact_prompt_enabled": true,
+    "_comment": "0052 隐式事实提取：idle 每次最多同步扫描水位线之后 40 条 user/assistant 对话，找值得长期记住的信息；implicit_fact_min_turns=候选不足时跳过且不调模型；失败、partial、步骤耗尽或取消均不推进水位线，后续 idle 从同一批继续扫描",
+    "implicit_fact_scan": true,
+    "implicit_fact_min_turns": 6
+  },
+  "tts": {
+    "provider": "mimo",
+    "network_mode": "direct",
+    "base_url": "https://api.xiaomimimo.com/v1",
+    "api_key": "sk-REPLACE_ME",
+    "model": "mimo-v2.5-tts",
+    "voice": "mimo_default",
+    "timeout": 60,
+    "ui_volume": 25
+  },
+  "speech": {
+    "volume_percent": 50,
+    "conversation": {
+      "enabled": true,
+      "followup_window_ms": 30000
+    },
+    "endpointing": {
+      "enabled": true,
+      "backend": "silero_smart_turn",
+      "vad_threshold": 0.5,
+      "vad_silence_ms": 800,
+      "smart_turn_candidate_ms": 500,
+      "long_silence_ms": 1800,
+      "pre_roll_ms": 300,
+      "min_speech_ms": 128,
+      "max_duration_ms": 20000,
+      "allow_energy_fallback": false
+    }
+  },
+  "asr": {
+    "provider": "mimo",
+    "network_mode": "direct",
+    "language": "zh",
+    "base_url": "https://api.xiaomimimo.com/v1",
+    "api_key": "sk-REPLACE_ME",
+    "model": "mimo-v2.5-asr",
+    "timeout": 60
+  },
+  "laya": {
+    "enabled": true,
+    "base_url": "http://127.0.0.1:7861",
+    "timeout": 10,
+    "embedding_cache_enabled": true,
+    "candidate_ranking_enabled": false,
+    "max_depth": 4,
+    "min_top_prob": 0.25,
+    "min_margin_ratio": 1.5,
+    "need_agent_threshold": 0.5,
+    "miss_on_low_overlap": 0.34,
+    "use_same_intent_check": true,
+    "same_intent_min_prob": 0.6,
+    "use_preroute": false,
+    "preroute_min_prob": 0.75,
+    "none_override_min_prob": 0.9,
+    "none_fallback_min_prob": 0.25,
+    "shortlist_k": 20,
+    "use_shortlist": true,
+    "unavailable_policy": "agent"
+  },
+  "robot": {
+    "laya_python": "",
+    "laya_hf_home": ""
+  },
+  "memory": {
+    "db_path": "memory.db",
+    "_fact_index_comment": "事实索引 sidecar 默认关闭；显式设为 true 后，未指定 fact_index_path 时使用 memory.db.facts.db（内存库使用独立 sidecar）。",
+    "fact_index_enabled": false,
+    "fact_index_path": null,
+    "fact_index_query_timeout_ms": 100,
+    "fact_index_queue_size": 8,
+    "_keyword_index_comment": "人物关键词 sidecar 默认关闭；显式设为 true 后，未指定 keyword_index_path 时使用 memory.db.keywords.db（内存库使用内存索引）。",
+    "keyword_index_enabled": false,
+    "keyword_index_path": null,
+    "keyword_index_query_timeout_ms": 80,
+    "keyword_index_queue_size": 8,
+    "keyword_index_max_entities": 3,
+    "keyword_index_max_sources": 6,
+    "keyword_context_max_chars": 2400,
+    "exact_match_enabled": true,
+    "semantic_recall_enabled": true,
+    "semantic_top_k": 3,
+    "semantic_hit_score": 1.01,
+    "semantic_min_score": 0.45,
+    "context_summary_enabled": true,
+    "context_compress_min_turns": 10,
+    "context_summary_max_chars": 300,
+    "context_recent_keep": 8
+  },
+  "pipeline": {
+    "_comment": "0040 回复优先：reply_first=true 时 MISS 先用普通 LLM 秒回（目标 ≤3s），agent 在后台补动作并经 /api/pending_actions 补发；chat_fast_path=true 时纯闲聊 MISS 不派发无动作 Agent；expressive_actions_enabled=true 时普通回复也可配短时低幅动作；action_wait_ms 仅供测试注入等待，生产保持 0",
+    "reply_first": false,
+    "chat_fast_path": true,
+    "expressive_actions_enabled": false,
+    "action_wait_ms": 0
+  },
+  "web_search": {
+    "enabled": false,
+    "count": 3,
+    "timeout": 8
+  },
+  "local_context": {
+    "timezone": "",
+    "city": "",
+    "network_location_enabled": false,
+    "location_refresh_sec": 3600
+  },
+  "persona": {
+    "_comment": "0043 人格文本：内容存 memory.db 的 persona 表，回复时作为第一条 system 注入，设置面板只读展示。独立按 persona.evolve_every_turns 触发（默认 200 轮）；max_revisions_per_day=每天最多改进次数（默认 3）；max_chars=进化输出超过这个字数就丢弃（默认 400）。旧 idle_seconds 仅为兼容保留，不再触发进化",
+    "idle_seconds": 1800,
+    "evolve_every_turns": 200,
+    "max_revisions_per_day": 3,
+    "max_chars": 400
+  },
+  "person_profile": {
+    "_comment": "人物简介仅在关键词索引可用时启用；模型只筛选已核验来源，简介由索引根据原文生成。",
+    "enabled": true,
+    "every_retrievals": 10,
+    "max_chars": 300,
+    "max_updates_per_idle": 2
+  },
+  "ui": {
+    "_comment": "0044 关页自动关服务：auto_shutdown_on_close=关闭网页后自动退出服务进程（默认 true）；heartbeat_timeout_sec=多久没心跳判定页面已关闭（默认 30，页面崩溃/被强杀的兜底）；close_grace_sec=收到关页信标后的宽限期，容忍刷新（默认 8）。调试/自动化可加 --no-auto-shutdown 强制禁用",
+    "host": "127.0.0.1",
+    "port": 8080,
+    "open_browser": true,
+    "auto_shutdown_on_close": true,
+    "heartbeat_timeout_sec": 30,
+    "close_grace_sec": 8
+  }
+}

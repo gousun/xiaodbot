@@ -1,2 +1,0 @@
-F:\laya\.venv\Lib\site-packages\laya\router.py:187: RuntimeWarning: laya: this checkpoint ships temperatures outside [0.5, 5] which would distort confidence; clamping choice:11+=0.1006. Treat confidence from the affected buckets as uncalibrated.
-  agent = Agent(repo, device=self.device, token=self.token, subfolder=sub)
