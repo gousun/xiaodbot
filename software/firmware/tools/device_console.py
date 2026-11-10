@@ -103,7 +103,10 @@ def main() -> int:
     parser.add_argument("--log", help="同时把原始日志写进这个文件")
     # 端口"假活"：句柄还在、read() 只返回空，pyserial 不报错，日志却再也来不了。
     # 这块板的 USB-Serial-JTAG 在持续 TLS + 音频负载下会这样，实测两次。
-    parser.add_argument("--stall", type=float, default=15.0,
+    # 默认给 40s：设备空闲时日志很稀疏（只有每 3 秒的呼吸灯心跳，呼吸停了就
+    # 一条都没有），15s 会在完全正常的空闲期误判并重开端口，正好撞上一轮对话
+    # 就会丢掉半截日志。真掉线时 40s 发现也完全够用。
+    parser.add_argument("--stall", type=float, default=40.0,
                         help="连续多少秒收不到任何字节就判定链路已死并重开端口")
     args = parser.parse_args()
 
