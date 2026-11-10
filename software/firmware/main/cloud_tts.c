@@ -13,6 +13,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "wake_service.h"
 
 static const char *TAG = "cloud_tts";
 
@@ -43,25 +44,45 @@ static bool tts_stop(void *context)
     return state->complete || state->format_error;
 }
 
-static esp_err_t tts_write_pcm(tts_state_t *state, size_t available)
+/* Ark 的一行就是整句音频：实测 13656 个 base64 字符 ≈ 10KB PCM，
+ * 而解码缓冲只有 4KB，一次性解必然 INVALID_SIZE。这里按 4 的整数倍切块，
+ * 每块解出来立刻写进 I2S，内存占用与句子长短无关。
+ *
+ * 切在 4 字符的整数倍上很重要：base64 每 4 字符对应 3 字节，
+ * 切在别处会把一组三元组劈开，后续每块都要带着残片重新对齐。 */
+static esp_err_t tts_feed_base64(tts_state_t *state, const char *source, size_t text_len)
 {
-    /* I2S 侧要求样本对齐：奇数长度时把末尾那个字节留到下一块，
-     * 否则每一块都会因为“不是 int16 整数倍”被拒。 */
-    size_t total = state->pending_len + available;
-    size_t even = total & ~(size_t)1;
     esp_err_t err = ESP_OK;
-    if (even > 0) {
-        err = audio_test_play_stream_write(state->decode, even, NULL, NULL);
-        if (err != ESP_OK) return err;
-        state->played += even;
-        if (state->first_audio_ms == 0) {
-            state->first_audio_ms =
-                (uint32_t)((esp_timer_get_time() - state->started_us) / 1000);
+    size_t offset = 0;
+    while (offset < text_len && err == ESP_OK) {
+        /* 缓冲首字节留给上一块剩下的半个样本；之前漏了这一步拷贝，
+         * 奇数长度的块之后音频会错位一个字节。 */
+        const size_t head = state->pending_len;
+        if (head > 0) state->decode[0] = state->pending[0];
+        const size_t room = state->decode_capacity - head;
+        const size_t quads = room / 4;
+        if (quads == 0) return ESP_ERR_INVALID_SIZE;
+        size_t take = text_len - offset;
+        if (take > quads * 4) take = quads * 4;
+        const int decoded = cloud_base64_decode(source + offset, take, state->decode + head, room);
+        if (decoded < 0) return ESP_ERR_INVALID_SIZE;
+        offset += take;
+
+        const size_t total = head + (size_t)decoded;
+        const size_t even = total & ~(size_t)1;
+        if (even > 0) {
+            err = audio_test_play_stream_write(state->decode, even, NULL, NULL);
+            if (err != ESP_OK) return err;
+            state->played += even;
+            if (state->first_audio_ms == 0) {
+                state->first_audio_ms =
+                    (uint32_t)((esp_timer_get_time() - state->started_us) / 1000);
+            }
         }
+        state->pending_len = total - even;
+        if (state->pending_len > 0) state->pending[0] = state->decode[even];
     }
-    state->pending_len = total - even;
-    if (state->pending_len > 0) state->pending[0] = state->decode[even];
-    return ESP_OK;
+    return err;
 }
 
 static esp_err_t tts_line(const char *line, size_t length, void *context)
@@ -101,14 +122,10 @@ static esp_err_t tts_line(const char *line, size_t length, void *context)
     const cJSON *data = cJSON_GetObjectItemCaseSensitive(root, "data");
     if (cJSON_IsString(data) && data->valuestring != NULL && data->valuestring[0] != '\0') {
         const size_t text_len = strlen(data->valuestring);
-        const size_t room = state->decode_capacity - state->pending_len;
-        const int decoded = cloud_base64_decode(data->valuestring, text_len,
-                                                state->decode + state->pending_len, room);
-        if (decoded < 0) {
-            ESP_LOGE(TAG, "TTS_DECODE_FAILED chars=%u", (unsigned)text_len);
-            err = ESP_ERR_INVALID_SIZE;
-        } else {
-            err = tts_write_pcm(state, (size_t)decoded);
+        err = tts_feed_base64(state, data->valuestring, text_len);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "TTS_DECODE_FAILED chars=%u rc=%s", (unsigned)text_len,
+                     esp_err_to_name(err));
         }
     }
     cJSON_Delete(root);
@@ -158,15 +175,24 @@ esp_err_t cloud_tts_speak(const char *text, size_t length, cloud_tts_result_t *o
         return ESP_ERR_INVALID_SIZE;
     }
 
-    uint8_t *decode = heap_caps_malloc(TTS_DECODE_BUFFER, MALLOC_CAP_8BIT);
+    uint8_t *decode = cloud_heap_alloc(TTS_DECODE_BUFFER);
     if (decode == NULL) {
         heap_caps_free(body);
         return ESP_ERR_NO_MEM;
     }
 
+    /* 唤醒采集是单次 20 秒的长调用，期间一直持有 audio_test 的操作锁，
+     * 不让出来 play_stream_begin 必然返回 INVALID_STATE。 */
+    if (!wake_service_audio_yield(3000)) {
+        ESP_LOGW(TAG, "TTS_YIELD_TIMEOUT");
+        heap_caps_free(decode);
+        heap_caps_free(body);
+        return ESP_ERR_INVALID_STATE;
+    }
     const esp_err_t begin_err = audio_test_play_stream_begin();
     if (begin_err != ESP_OK) {
         ESP_LOGW(TAG, "TTS_AUDIO_BUSY rc=%s", esp_err_to_name(begin_err));
+        wake_service_audio_reclaim();
         heap_caps_free(decode);
         heap_caps_free(body);
         return begin_err;
@@ -194,6 +220,7 @@ esp_err_t cloud_tts_speak(const char *text, size_t length, cloud_tts_result_t *o
     esp_err_t err = cloud_http_post_lines(&request, tts_line, tts_stop, &state, &http);
     /* 不论成败都要收尾，否则 s_operation_active 会一直占着音频。 */
     const esp_err_t end_err = audio_test_play_stream_end();
+    wake_service_audio_reclaim();
     heap_caps_free(decode);
     heap_caps_free(body);
 

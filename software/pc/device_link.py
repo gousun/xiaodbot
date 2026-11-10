@@ -1571,7 +1571,10 @@ class DeviceLink:
                 if not isinstance(capabilities, list): capabilities = []
                 capabilities = [str(x)[:40] for x in capabilities if x in (
                     "manual", "action", "debug_display", "eyes_v1", "ota", "voice", "camera",
-                    "camera_rtc", "auto_capture", "wake_word", "camera_audio_concurrent", "ble_iot_v1")]
+                    "camera_rtc", "auto_capture", "wake_word", "camera_audio_concurrent", "ble_iot_v1",
+                    # 独立模式新增的三项。漏在这里的后果不是"少一个字段"，
+                    # 而是 set_run_mode 判定固件太旧、不下发凭据也不推人设。
+                    "run_mode_v1", "cloud_config_v1", "persona_v1")]
                 self._sent_commands.clear()
                 self._device.pop("eyes", None)
                 self._last_action_seq = None

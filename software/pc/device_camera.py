@@ -32,7 +32,17 @@ _REMOTE_STATES = {"stopped", "starting", "running", "paused", "stopping", "error
 _SAFE_REASONS = {"disconnected", "unsupported", "manual", "maintenance",
                  "provisioning", "voice", "device_paused", "device_error",
                  "camera_error", "frame_not_ready", "connection_changed", "network_retry",
-                 "wake_required"}
+                 "wake_required", "standalone"}
+
+
+def _device_run_mode(link: Any) -> str | None:
+    """读设备当前运行模式。读不到就返回 None，让调用方按“不知道”处理。"""
+    try:
+        device = (link.status() or {}).get("device") or {}
+        mode = device.get("run_mode")
+        return mode if isinstance(mode, str) else None
+    except Exception:
+        return None
 _CAMERA_PROTOCOL_CODES = {
     "camera_start_rejected", "camera_stop_rejected", "device_address_invalid",
     "frame_checksum_header_invalid", "frame_checksum_mismatch", "frame_content_type_invalid",
@@ -202,6 +212,10 @@ class DeviceCamera:
             return False, "disconnected", None, None
         if not snapshot.get("allowed"):
             return False, reason if reason in _SAFE_REASONS else "disconnected", connection, identity
+        # 独立模式下摄像头归设备自己：它每轮对话都要抓一帧传给云端。
+        # PC 再插进来会把 owner 抢走，实测两边都抓不到（设备报 VISION_BUSY）。
+        if _device_run_mode(self.device_link) == "standalone":
+            return False, "standalone", connection, identity
         if self.runtime is not None:
             try:
                 if bool(getattr(self.runtime, "manual_mode", False)):
@@ -233,7 +247,7 @@ class DeviceCamera:
         """Request preview asynchronously; repeated tabs share the same worker."""
         allowed, reason, _connection, identity = self._gate()
         if not allowed:
-            return 409, {"ok": False, "state": "paused" if reason in ("manual", "maintenance", "provisioning", "voice") else "stopped",
+            return 409, {"ok": False, "state": "paused" if reason in ("manual", "maintenance", "provisioning", "voice", "standalone") else "stopped",
                          "reason": reason}
         with self._lock:
             if self._closed:

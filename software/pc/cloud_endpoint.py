@@ -225,16 +225,17 @@ class CloudEndpoint:
             suggested['asr_model'] = str(asr.get('model') or '')
         else:
             notes.append('PC 的 ASR 是流式 WebSocket，设备端不支持，需要另填一次性 HTTP 接口。')
-        if tts.get('provider') == 'mimo' and tts.get('base_url'):
-            suggested['tts_url'] = str(tts['base_url']).rstrip('/') + MIMO_CHAT_PATH
-            suggested['tts_key'] = str(tts.get('api_key') or '')
-            suggested['tts_voice'] = str(tts.get('voice') or '')
-        else:
-            top_tts = config.get('tts') if isinstance(config.get('tts'), dict) else {}
-            if top_tts.get('provider') == 'ark':
-                suggested['tts_url'] = ARK_TTS_URL
-                suggested['tts_key'] = str(top_tts.get('api_key') or '')
-                suggested['tts_voice'] = str(top_tts.get('voice') or '')
-                suggested['tts_resource'] = str(top_tts.get('resource_id') or ARK_TTS_RESOURCE)
-                notes.append('TTS 已按 Ark 单向流填写，设备端按 PCM 16 kHz 解析。')
+        # TTS 必须优先 Ark：固件只实现了 Ark 的 ``req_params`` 单向流
+        # （逐行 JSON 带 PCM）。MiMo 的 TTS 是 chat/completions 上的 SSE，
+        # 请求体和响应体都对不上，填进去等于把设备指到一条死路上。
+        top_tts = config.get('tts') if isinstance(config.get('tts'), dict) else {}
+        if top_tts.get('provider') == 'ark' and top_tts.get('api_key'):
+            suggested['tts_url'] = ARK_TTS_URL
+            suggested['tts_key'] = str(top_tts.get('api_key') or '')
+            suggested['tts_voice'] = str(top_tts.get('voice') or '')
+            suggested['tts_resource'] = str(top_tts.get('resource_id') or ARK_TTS_RESOURCE)
+            notes.append('TTS 已按 Ark 单向流填写，设备端按 PCM 16 kHz 解析。')
+        elif tts.get('provider') == 'mimo' and tts.get('base_url'):
+            notes.append('PC 的 MiMo TTS 是 chat/completions 流式协议，设备端只实现了 '
+                         'Ark 单向流，需要在设置里手动填 Ark 的接口。')
         return {'ok': True, 'suggested': suggested, 'notes': notes}

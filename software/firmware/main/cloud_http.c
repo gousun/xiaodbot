@@ -57,6 +57,16 @@ static void note_internal_free(void)
     }
 }
 
+void *cloud_heap_alloc(size_t bytes)
+{
+    if (bytes == 0) return NULL;
+    /* 云端缓冲都是一次性的、按请求分配的，放 PSRAM 不影响 DMA；
+     * 内部 SRAM 留给 TLS 握手和音频，那才是真正抢不到会出故障的地方。 */
+    void *pointer = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (pointer == NULL) pointer = heap_caps_malloc(bytes, MALLOC_CAP_8BIT);
+    return pointer;
+}
+
 typedef struct {
     esp_http_client_handle_t client;
     size_t written;

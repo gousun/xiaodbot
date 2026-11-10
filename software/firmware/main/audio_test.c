@@ -1776,3 +1776,11 @@ void audio_test_status(void)
            failures == 0 ? "OK" : "ERROR",
            (unsigned)(sizeof(registers) / sizeof(registers[0])), failures);
 }
+
+void audio_test_report(void)
+{
+    const char *state = s_state == AUDIO_STATE_READY ? "ready" :
+                        s_state == AUDIO_STATE_FAILED ? "failed" : "uninit";
+    printf("AUDIO_IO state=%s rx=%d tx=%d rx_on=%d tx_on=%d op_active=%d\n", state,
+           s_rx != NULL, s_tx != NULL, s_rx_enabled, s_tx_enabled, s_operation_active);
+}

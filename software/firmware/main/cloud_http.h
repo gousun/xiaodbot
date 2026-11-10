@@ -18,11 +18,18 @@
  */
 
 #define CLOUD_HTTP_DEFAULT_TIMEOUT_MS 20000
-/* TLS 握手期间内部 RAM 的下限。低于这个值宁可失败并报 cloud_low_memory，
- * 也不要让握手把音频/摄像头 DMA 挤掉，那是更难查的故障。 */
-#define CLOUD_HTTP_MIN_INTERNAL_FREE 40960
+/* TLS 握手期间内部 RAM 的下限。
+ * 上板实测：唤醒模型常驻 + 摄像头使能后内部只剩 ~26KB，原先按 PC 侧经验
+ * 定的 40KB 会让云端请求永远发不出去。mbedTLS 的大块走 PSRAM 后 16KB 够用；
+ * 低于这个值连客户端结构体和记录缓冲都凑不齐，直接失败比半路 NO_MEM 好查。 */
+#define CLOUD_HTTP_MIN_INTERNAL_FREE 16384
 #define CLOUD_HTTP_MAX_BODY (512 * 1024)
 #define CLOUD_HTTP_MAX_RESPONSE (32 * 1024)
+
+/* 优先放 PSRAM、失败退回内部 RAM；释放统一用 heap_caps_free。
+ * 内部 SRAM 这块板子只有 512KB，唤醒模型和摄像头常驻后只剩二十几 KB，
+ * 云端那几块一次性缓冲不该和 TLS 握手抢这点空间。 */
+void *cloud_heap_alloc(size_t bytes);
 
 typedef struct {
     const char *url;

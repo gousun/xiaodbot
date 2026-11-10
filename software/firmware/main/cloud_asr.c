@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "audio_test.h"
+#include "hardware_config.h"
 #include "cJSON.h"
 #include "cloud_base64.h"
 #include "cloud_http.h"
@@ -13,11 +14,14 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "wake_service.h"
 
 static const char *TAG = "cloud_asr";
 
 #define ASR_WAV_HEADER 44
-#define ASR_SCRATCH 4096
+/* 3072 字节按 3 的倍数分块编码后是 4096 字符，再加结尾 NUL 要 4097。
+ * 缓冲原来正好 4096，每块都编码失败，变成"录到了音但请求发不出去"。 */
+#define ASR_SCRATCH 4200
 #define ASR_RESPONSE_MAX 4096
 #define ASR_TEXT_MAX 512
 
@@ -175,8 +179,8 @@ static esp_err_t transcribe_pcm(const uint8_t *pcm, size_t pcm_bytes, char *text
         return ESP_ERR_NOT_FOUND;
     }
 
-    char *scratch = heap_caps_malloc(ASR_SCRATCH, MALLOC_CAP_8BIT);
-    char *response = heap_caps_malloc(ASR_RESPONSE_MAX, MALLOC_CAP_8BIT);
+    char *scratch = cloud_heap_alloc(ASR_SCRATCH);
+    char *response = cloud_heap_alloc(ASR_RESPONSE_MAX);
     if (scratch == NULL || response == NULL) {
         if (scratch != NULL) heap_caps_free(scratch);
         if (response != NULL) heap_caps_free(response);
@@ -272,7 +276,9 @@ esp_err_t cloud_asr_transcribe(uint32_t duration_ms, char *text, size_t capacity
 
     if (duration_ms < CLOUD_ASR_MIN_MS) duration_ms = CLOUD_ASR_MIN_MS;
     if (duration_ms > CLOUD_ASR_MAX_MS) duration_ms = CLOUD_ASR_MAX_MS;
-    const size_t pcm_bytes = (size_t)(16 * 2) * duration_ms / 1000; /* 16kHz mono s16le */
+    /* 每秒 16000 样本 × 2 字节。这里原来写成 (16 * 2)，等于每秒 32 字节，
+     * 7.5 秒只采到 240 字节（约 7ms），转写自然是空的。 */
+    const size_t pcm_bytes = (size_t)AUDIO_SAMPLE_RATE * sizeof(int16_t) * duration_ms / 1000;
 
     uint8_t *pcm = heap_caps_malloc(pcm_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (pcm == NULL) {
@@ -280,10 +286,19 @@ esp_err_t cloud_asr_transcribe(uint32_t duration_ms, char *text, size_t capacity
         return ESP_ERR_NO_MEM;
     }
     const int64_t capture_started = esp_timer_get_time();
+    /* 唤醒采集占着 audio_test，先让它退出去，否则这里只会拿到 INVALID_STATE。 */
+    if (!wake_service_audio_yield(3000)) {
+        ESP_LOGW(TAG, "ASR_YIELD_TIMEOUT");
+        heap_caps_free(pcm);
+        return ESP_ERR_INVALID_STATE;
+    }
     esp_err_t err = audio_test_capture_mono(pcm, pcm_bytes, NULL, NULL);
     const uint32_t capture_ms = (uint32_t)((esp_timer_get_time() - capture_started) / 1000);
+    /* 录完立刻还回去：后面的转写是网络活，不需要占着麦克风。 */
+    wake_service_audio_reclaim();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ASR_CAPTURE_FAILED rc=%s", esp_err_to_name(err));
+        audio_test_report();
         heap_caps_free(pcm);
         s_failures++;
         return err;

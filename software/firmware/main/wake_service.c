@@ -50,6 +50,13 @@ static _Atomic bool s_capture_requested;
 static _Atomic bool s_owner_running;
 static _Atomic bool s_conversation_lease;
 static _Atomic bool s_camera_warmup_hold;
+/* 独立模式下云端 ASR/TTS 要独占 audio_test：唤醒采集一次是 20 秒的长调用，
+ * 期间一直持有 audio_test 的操作锁，云端播放永远抢不到。这里用一个可嵌套的
+ * 让出标志，采集的 stop 回调每帧检查，能在几十毫秒内退出。
+ * 不用 s_conversation_lease：那个语义是"唤醒后接管麦克风"，有一次性消费限制，
+ * 复用会把 PC 模式的唤醒租约判断带偏。 */
+static _Atomic bool s_audio_yield;
+static _Atomic int s_audio_yield_refs;
 static _Atomic bool s_started;
 static int64_t s_wake_started_us;
 static int64_t s_last_wake_us;
@@ -403,6 +410,7 @@ static bool wake_capture_should_stop(void *context)
     return atomic_load_explicit(&s_capture_requested, memory_order_acquire) ||
            atomic_load_explicit(&s_conversation_lease, memory_order_acquire) ||
            atomic_load_explicit(&s_camera_warmup_hold, memory_order_acquire) ||
+           atomic_load_explicit(&s_audio_yield, memory_order_acquire) ||
            !network_service_voice_wake_allowed();
 }
 
@@ -418,6 +426,11 @@ static void wake_owner_task(void *argument)
         if (atomic_load_explicit(&s_conversation_lease, memory_order_acquire)) {
             wake_set_state("rtc_lease");
             vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        if (atomic_load_explicit(&s_audio_yield, memory_order_acquire)) {
+            wake_set_state("audio_yield");
+            vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
         if (!network_service_voice_wake_allowed()) {
@@ -810,4 +823,35 @@ void wake_service_suspend(void)
     s_model_frame_used = 0;
     wake_model_clean();
     ring_reset();
+}
+
+bool wake_service_audio_yield(uint32_t timeout_ms)
+{
+    if (timeout_ms == 0) timeout_ms = 3000;
+    atomic_fetch_add_explicit(&s_audio_yield_refs, 1, memory_order_acq_rel);
+    atomic_store_explicit(&s_audio_yield, true, memory_order_release);
+    const int64_t deadline = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+    while (atomic_load_explicit(&s_owner_running, memory_order_acquire) &&
+           esp_timer_get_time() < deadline) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    if (atomic_load_explicit(&s_owner_running, memory_order_acquire)) {
+        /* 没等到就让回去：留一个永久的让出请求会把唤醒彻底停掉。 */
+        wake_service_audio_reclaim();
+        return false;
+    }
+    /* 让出时丢掉半句残留：暂停前采到一半的音频，恢复后不该被当成新唤醒。 */
+    s_model_frame_used = 0;
+    ring_reset();
+    return true;
+}
+
+void wake_service_audio_reclaim(void)
+{
+    const int previous = atomic_fetch_sub_explicit(&s_audio_yield_refs, 1,
+                                                   memory_order_acq_rel);
+    if (previous <= 1) {
+        atomic_store_explicit(&s_audio_yield_refs, 0, memory_order_release);
+        atomic_store_explicit(&s_audio_yield, false, memory_order_release);
+    }
 }

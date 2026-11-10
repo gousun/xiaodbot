@@ -55,6 +55,11 @@ void wake_service_get_diagnostics(wake_service_diag_t *out);
  * 10Hz 轮询等于让 CPU 白干。 */
 uint64_t wake_service_detection_count(void);
 void wake_service_suspend(void);
+/* 独立模式用：云端 ASR/TTS 需要独占 audio_test 时，把唤醒采集让出来。
+ * 可嵌套，按引用计数恢复；让出失败（采集没在超时内退出）返回 false，
+ * 调用方应当放弃这次云端请求，而不是硬闯音频。 */
+bool wake_service_audio_yield(uint32_t timeout_ms);
+void wake_service_audio_reclaim(void);
 bool wake_service_prepare_capture(uint8_t *pcm, size_t capacity,
                                   size_t *pcm_bytes, uint32_t *elapsed_ms);
 void wake_service_capture_complete(void);

@@ -118,6 +118,7 @@ static QueueHandle_t s_job_queue;
 static i2c_master_bus_handle_t s_i2c_bus;
 static bool s_audio_init_attempted;
 static bool s_audio_ready;
+static bool s_breathe_started;
 static bool s_pwm_init_attempted;
 static bool s_pwm_ready;
 static SemaphoreHandle_t s_camera_probe_request_mutex;
@@ -377,18 +378,54 @@ static esp_err_t run_i2c_diagnostic(i2c_master_bus_handle_t bus)
     }
 }
 
+/* 音频与 PWM 都挂在同一条 I2C 上，而摄像头会先把这条总线建好。
+ * 这里原来在 s_i2c_bus != NULL 时整段 return，等于"总线被别人建了就不初始化音频"：
+ * 独立模式下表现为 cloud asr 直接 ESP_ERR_INVALID_STATE（audio_test 停在 uninit），
+ * 串口 status 里也只有 PWM_CLEANUP skipped reason=pwm_not_initialized。 */
+static void ensure_audio_pwm_ready(void)
+{
+    if (s_i2c_bus == NULL) return;
+    if (!s_pwm_init_attempted) {
+        s_pwm_init_attempted = true;
+        const esp_err_t err = pwm_test_init(s_i2c_bus);
+        s_pwm_ready = (err == ESP_OK);
+        printf("PWM_INIT %s\n", esp_err_to_name(err));
+    }
+    if (!s_audio_init_attempted) {
+        s_audio_init_attempted = true;
+        const esp_err_t err = audio_test_init(s_i2c_bus);
+        s_audio_ready = (err == ESP_OK);
+        printf("AUDIO_INIT %s\n", esp_err_to_name(err));
+    }
+    if (s_pwm_ready && PWM_LED_BREATHE_ON_BOOT && !s_breathe_started) {
+        s_breathe_started = true; /* 只试一次，重复调用不再打日志 */
+        const esp_err_t breath = pwm_test_breathe_start();
+        printf("PWM_LED_BREATHE_BOOT %s\n", esp_err_to_name(breath));
+    }
+}
+
 static esp_err_t initialize_bus_if_idle(void)
 {
     if (s_i2c_bus != NULL) {
+        ensure_audio_pwm_ready();
         return ESP_OK;
     }
 
-    const int sda = gpio_get_level(I2C_SDA_GPIO);
-    const int scl = gpio_get_level(I2C_SCL_GPIO);
+    int sda = gpio_get_level(I2C_SDA_GPIO);
+    int scl = gpio_get_level(I2C_SCL_GPIO);
+    /* SDA 为低不一定是总线短路：ES8311 上电未完成时也会把数据线拉低，
+     * 而这里一旦放弃，音频和 PWM 就整套不初始化（表现为 cloud asr 报
+     * ESP_ERR_INVALID_STATE、串口 status 里 pwm_not_initialized）。
+     * 先重试几百毫秒，仍低就照样建总线，让 I2C 控制器自己去拉起来。 */
+    for (int attempt = 0; attempt < 5 && (sda == 0 || scl == 0); ++attempt) {
+        printf("BUS_LOW SDA(GPIO%d)=%d SCL(GPIO%d)=%d; retry %d\n",
+               I2C_SDA_GPIO, sda, I2C_SCL_GPIO, scl, attempt + 1);
+        vTaskDelay(pdMS_TO_TICKS(100));
+        sda = gpio_get_level(I2C_SDA_GPIO);
+        scl = gpio_get_level(I2C_SCL_GPIO);
+    }
     if (sda == 0 || scl == 0) {
-        printf("BUS_LOW SDA(GPIO%d)=%d SCL(GPIO%d)=%d; I2C unavailable\n",
-               I2C_SDA_GPIO, sda, I2C_SCL_GPIO, scl);
-        return ESP_ERR_INVALID_STATE;
+        printf("BUS_LOW persistent SDA=%d SCL=%d; trying bus anyway\n", sda, scl);
     }
 
     const i2c_master_bus_config_t bus_config = {
@@ -405,19 +442,7 @@ static esp_err_t initialize_bus_if_idle(void)
         return err;
     }
 
-    s_pwm_init_attempted = true;
-    err = pwm_test_init(s_i2c_bus);
-    s_pwm_ready = (err == ESP_OK);
-    printf("PWM_INIT %s\n", esp_err_to_name(err));
-
-    s_audio_init_attempted = true;
-    err = audio_test_init(s_i2c_bus);
-    s_audio_ready = (err == ESP_OK);
-    printf("AUDIO_INIT %s\n", esp_err_to_name(err));
-    if (s_pwm_ready && PWM_LED_BREATHE_ON_BOOT) {
-        err = pwm_test_breathe_start();
-        printf("PWM_LED_BREATHE_BOOT %s\n", esp_err_to_name(err));
-    }
+    ensure_audio_pwm_ready();
     return ESP_OK;
 }
 
@@ -941,10 +966,24 @@ static void cloud_selftest_start(uint8_t kind, uint32_t duration_ms, const char 
 
 /* run_mode 监听器：决定独立模式的会话循环要不要跑。
  * 回调可能来自 WS 任务或串口任务，这里只翻一个原子标志，不做任何阻塞动作。 */
+/* 预览流会长期持有摄像头 owner（warm standby 期间一直握着），
+ * 独立模式每轮要自己抓一帧上传云端，不先停掉就是 VISION_BUSY。
+ * 模式回调跑在 WS 任务里，不能在这儿等，交给一次性任务。 */
+static void stop_preview_task(void *argument)
+{
+    (void)argument;
+    const esp_err_t err = camera_preview_stop_and_wait(3000);
+    if (err != ESP_OK) printf("PREVIEW_STOP rc=%s\n", esp_err_to_name(err));
+    vTaskDelete(NULL);
+}
+
 static void on_run_mode_changed(device_run_mode_t from, device_run_mode_t to)
 {
     (void)from;
     cloud_session_set_enabled(to == DEVICE_RUN_MODE_STANDALONE);
+    if (to == DEVICE_RUN_MODE_STANDALONE) {
+        xTaskCreate(stop_preview_task, "preview_stop", 4096, NULL, 5, NULL);
+    }
     printf("RUN_MODE_APPLIED mode=%s standalone_session=%d\n", run_mode_name(to),
            to == DEVICE_RUN_MODE_STANDALONE ? 1 : 0);
 }
@@ -1060,6 +1099,21 @@ static void handle_line(char *line)
         cloud_tts_report();
         cloud_llm_report();
         cloud_vision_report();
+        return;
+    }
+    /* `mem`：内部 SRAM 和 PSRAM 的实时水位。独立模式所有云端失败最后都会
+     * 归到"内部 SRAM 不够"，没有这一行就只能靠猜。 */
+    if (token_count == 1 && strcmp(tokens[0], "mem") == 0) {
+        const uint32_t internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        const uint32_t internal_min =
+            heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        const uint32_t internal_largest =
+            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        const uint32_t psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        const uint32_t psram_largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+        printf("MEM internal_free=%u internal_min=%u internal_largest=%u psram_free=%u psram_largest=%u\n",
+               (unsigned)internal_free, (unsigned)internal_min, (unsigned)internal_largest,
+               (unsigned)psram_free, (unsigned)psram_largest);
         return;
     }
     /* `cloud shot`：只抓一张图，不上传。独立模式最常坏的两处是摄像头和 TLS，

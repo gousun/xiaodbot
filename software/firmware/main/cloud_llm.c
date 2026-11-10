@@ -265,8 +265,8 @@ esp_err_t cloud_llm_ask_with_image(const char *user_text, size_t length, const u
     }
     if (cloud_http_busy()) return ESP_ERR_INVALID_STATE;
 
-    char *prompt = heap_caps_malloc(CLOUD_PROMPT_MAX, MALLOC_CAP_8BIT);
-    char *response = heap_caps_malloc(LLM_RESPONSE_MAX, MALLOC_CAP_8BIT);
+    char *prompt = cloud_heap_alloc(CLOUD_PROMPT_MAX);
+    char *response = cloud_heap_alloc(LLM_RESPONSE_MAX);
     /* 正文按最坏情况（每个字节都转义成 \u00XX）预留，宁可多占几 KB PSRAM，
      * 也不要写到一半才发现装不下。 */
     size_t head_capacity = 512 +
@@ -323,9 +323,12 @@ esp_err_t cloud_llm_ask_with_image(const char *user_text, size_t length, const u
         return ESP_ERR_INVALID_SIZE;
     }
 
+    /* 注意两条 tail 的开头不同：带图时 head 停在 base64 的逗号后面，
+     * 需要先用一个引号把 data URL 字符串收尾；纯文本时 put_string 已经
+     * 写过闭合引号了，再来一个就是 `"你好""}],...` 这种非法 JSON。 */
     static const char TAIL_IMAGE[] =
         "\"}}]}],\"temperature\":0.7,\"max_tokens\":512,\"stream\":false}";
-    static const char TAIL_TEXT[] = "\"}],\"temperature\":0.7,\"max_tokens\":512,\"stream\":false}";
+    static const char TAIL_TEXT[] = "}],\"temperature\":0.7,\"max_tokens\":512,\"stream\":false}";
 
     llm_body_t body = {
         .head = head,
