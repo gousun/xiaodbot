@@ -1595,7 +1595,10 @@ def attach_device_link(ctx: dict) -> Any:
     ctx["device_voice"] = voice
     link.bind_voice_controller(voice)
     runtime = ctx.get("runtime")
-    if runtime is not None: runtime.add_event_listener(link.on_runtime_event)
+    # 宿主可能是 legacy stub 或测试里的 fake，没有事件总线；硬调用会让整个
+    # attach_device_link 抛在这里，设备和语音都挂不上，报错却只指向这一行。
+    add_listener = getattr(runtime, "add_event_listener", None)
+    if callable(add_listener): add_listener(link.on_runtime_event)
     link.start()
     return link
 

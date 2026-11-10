@@ -219,6 +219,14 @@ class HostEpochBoundaryTests(unittest.TestCase):
             {}, pipeline=pipeline, voice=voice, camera=None,
             adapter_factory=lambda _timeout: object(),
             credential_provider=lambda: (_ for _ in ()).throw(RuntimeError("none")))
+        # 这一组用例验证的是 decision_then_describe 路径上的取消/截止时间传递：
+        # host 的 decide 和 describe 必须收到同一个 cancel 与 deadline。
+        # 生产装配现在走 direct_reply（一次带图的回复模型调用，把"要不要说"
+        # 和"说什么"合成一步），observer 会直接跳到 finish_tail、不再调 decide
+        # 和 describe。生产路径的入队行为由 test_stage2_r7_wiring 的
+        # IdleObservationWiringTests 覆盖（那个用例不置 None，走的就是 direct_reply）。
+        # 这里显式退回旧路径，否则这五个用例两边都测不到。
+        caps["observer"]._direct_reply = None
         from agent_decider import TurnDecision
 
         decisions = []

@@ -65,6 +65,16 @@ class FakePipeline:
         self.calls["describe"] += 1
         return self.describe_text
 
+    def observe_frame(self, image_bytes, *, cancel_event=None, deadline=None,
+                      previous_utterance=None):
+        # run_trial.direct_reply 已经改走 observe_frame（一次带图的回复模型调用），
+        # 不再是 describe_frame。返回值必须是 {'speak': bool, 'text': str}，
+        # 否则 idle_observer 会按 reply_unavailable 直接跳过，看不到入队播报。
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        self.calls["describe"] += 1
+        return {"speak": True, "text": self.describe_text}
+
     def bind_decider(self, decider, on_end_suggested=None):
         self.bound["decider"] = decider
         self.bound["on_end_suggested"] = on_end_suggested
@@ -121,12 +131,12 @@ def make_frame(clock_now: float, *, sequence=1, age_sec=0.2) -> FakeCameraFrame:
 
 
 def make_caps(frame=None, *, adapter=None, store=None, describe_text="有人进入",
-              config=None):
+              config=None, credential_provider=None):
     pipeline = FakePipeline(frame=frame, describe_text=describe_text)
     voice = make_voice()
     caps = run_trial.build_agent_capabilities(
         config if config is not None else {}, pipeline=pipeline, voice=voice,
-        camera=None, store=store)
+        camera=None, store=store, credential_provider=credential_provider)
     if adapter is not None:
         caps["decider"]._adapter = adapter
     return caps, pipeline, voice
@@ -157,10 +167,13 @@ def wait_until(predicate, timeout: float = 2.0, interval: float = 0.005) -> bool
 
 class ConstructionTests(unittest.TestCase):
     def test_no_credentials_degrades_and_never_claims_clef(self) -> None:
+        # 只清环境变量是不够的：这台机器上 Windows DPAPI 凭据库里可能真的存着
+        # Cloudflare 凭据，get_credentials() 照样能取到，测试就变成看机器状态。
+        # 注入一个空提供者，才是真正的"没有凭据"。
         saved = {key: os.environ.pop(key, None)
                  for key in ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN")}
         try:
-            caps, pipeline, voice = make_caps()
+            caps, pipeline, voice = make_caps(credential_provider=lambda: None)
         finally:
             for key, value in saved.items():
                 if value is not None:
@@ -208,7 +221,10 @@ class IdleObservationWiringTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: voice.proactive_status()["queued"] == 1),
                         "the bounded observer tail should finish and enqueue")
         self.assertEqual(pipeline.calls["vision"], 1, "must really request a frame")
-        self.assertEqual(adapter.calls, 1, "one image-carrying decision")
+        # direct_llm 模式下"要不要开口"由回复模型在 observe_frame 的返回里自己决定
+        # （speak 字段），idle_observer 直接跳到 finish_tail，不再经过独立的
+        # decider adapter —— 所以这里应当是 0 次，而不是旧的 1 次。
+        self.assertEqual(adapter.calls, 0, "direct_llm 模式不经过 decider adapter")
         self.assertEqual(pipeline.calls["describe"], 1, "cloud description on demand")
         status = voice.proactive_status()
         self.assertEqual(status["queued"], 1, "the proactive line is queued")

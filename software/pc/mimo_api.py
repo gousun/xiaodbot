@@ -321,6 +321,15 @@ class MiMoTTS:
                         sock.shutdown(socket.SHUT_RDWR)
                     except OSError:
                         pass
+                    # Windows 上 shutdown 这一步是空转：对"自己正在读的那个 socket"
+                    # 调 shutdown 不会唤醒阻塞中的 recv（只有关闭对端才有效），
+                    # 实测 shutdown 返回成功、读线程纹丝不动，取消要一直卡到读超时。
+                    # close 才会让 recv 立刻抛 OSError 返回。Linux 下 shutdown 已够，
+                    # close 只是多兜一层（socket.close 幂等，with 退出时还会再关一次）。
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
                     return
 
         try:

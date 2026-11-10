@@ -209,7 +209,13 @@ class DeviceVoice:
         self._control_worker.start()
         self._volume_worker.start()
         if runtime is not None:
-            runtime.add_event_listener(self.on_runtime_event)
+            # 宿主可能是 legacy stub 或测试里的 fake，没有事件总线。
+            # 同项目里 cloud_action_control / service 都用 getattr 兜这一层，
+            # 这里硬调用会让构造在中途抛异常、对象只造了一半；之后任何用到
+            # self._lock 的地方都变成 AttributeError，真正的原因反而看不见。
+            add_listener = getattr(runtime, 'add_event_listener', None)
+            if callable(add_listener):
+                add_listener(self.on_runtime_event)
 
     def _call_connection(self, expected_generation: int | None = None,
                          expected_token: str | None = None) -> dict:
@@ -2585,26 +2591,32 @@ class DeviceVoice:
     def _stream_play_segment(self, text: str, cancel: threading.Event, generation: int,
                              link_generation: int, speech_mode: str = "speech", *,
                              reset_metrics: bool = True) -> None:
+        # 能不能唱要在产生任何副作用之前判掉。原来这段在 _reset_playback_metrics
+        # 之后才检查，等于一次注定被拒的请求先改了播放指标、初始化了流状态，
+        # 最后才抛"不支持"——调用方看到的是脏指标，测试则要先补一堆没人设过的字段。
+        streaming = hasattr(self.tts, "iter_pcm_chunks")
+        if speech_mode == "singing":
+            if not streaming:
+                raise VoiceError("configured TTS provider does not support singing")
+            try:
+                params = inspect.signature(self.tts.iter_pcm_chunks).parameters.values()
+                supports_mode = any(p.name == "mode" or p.kind == inspect.Parameter.VAR_KEYWORD
+                                    for p in params)
+            except (TypeError, ValueError):
+                supports_mode = False
+            if not supports_mode:
+                raise VoiceError("configured TTS provider does not support singing")
+
         if reset_metrics:
             self._reset_playback_metrics(generation)
-        if hasattr(self.tts, "iter_pcm_chunks"):
+        if streaming:
             tts_kwargs = {"cancel_event": cancel, "max_output_bytes": MAX_PCM_BYTES,
                           "chunk_bytes": STREAM_CHUNK_BYTES}
             if speech_mode == "singing":
-                try:
-                    params = inspect.signature(self.tts.iter_pcm_chunks).parameters.values()
-                    supports_mode = any(p.name == "mode" or p.kind == inspect.Parameter.VAR_KEYWORD
-                                        for p in params)
-                except (TypeError, ValueError):
-                    supports_mode = False
-                if not supports_mode:
-                    raise VoiceError("configured TTS provider does not support singing")
                 tts_kwargs["mode"] = "singing"
             iterator = iter(self.tts.iter_pcm_chunks(text[:MAX_TEXT_CHARS], **tts_kwargs))
         else:
             # Legacy adapter compatibility; MiMo uses the incremental path above.
-            if speech_mode == "singing":
-                raise VoiceError("configured TTS provider does not support singing")
             pcm = self.tts.synthesize_pcm(text[:MAX_TEXT_CHARS], cancel_event=cancel,
                                           max_output_bytes=MAX_PCM_BYTES)
             iterator = iter((pcm,))

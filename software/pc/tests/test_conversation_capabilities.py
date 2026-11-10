@@ -309,6 +309,10 @@ class MiMoSingingModeTests(unittest.TestCase):
     def test_device_voice_receives_mode_as_metadata_separate_from_text(self):
         voice = DeviceVoice.__new__(DeviceVoice)
         voice._events = queue.Queue()
+        # on_runtime_event 全程在 self._lock 下改状态（__init__ 里建的就是它）。
+        # 用 __new__ 绕过构造就要把依赖补齐，否则测到的是"对象没造好"而不是
+        # 这个用例想验的"mode 作为独立 metadata 传下去"。
+        voice._lock = threading.RLock()
         voice.on_runtime_event({
             "type": "reply.done",
             "turn_id": "turn-1",

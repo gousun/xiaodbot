@@ -353,12 +353,16 @@ class TestMain(unittest.TestCase):
                 with mock.patch.object(run_robot, "ensure_laya_service",
                                        return_value={"ok": True, "started": False, "detail": "test"}), \
                         mock.patch.object(run_robot, "make_server", side_effect=fake_make_server), \
-                        mock.patch.object(run_robot.webbrowser, "open") as browser:
+                        mock.patch.object(run_robot, "schedule_browser_open") as browser:
                     code = main(["--config", cfg_path])
                 self.assertEqual(code, 0)
                 self.assertEqual(made["ctx"]["store"].db_path, db_path)
                 self.assertTrue(made["ctx"]["store"].closed)  # 退出时关掉了记忆库
-                browser.assert_called_once_with("http://127.0.0.1:8080")
+                # 浏览器打开已经抽到 browser_launcher，并且改成 0.2s 后的
+                # Timer 异步执行。这里只验证主流程调度了正确的 URL，
+                # 别去 patch 那个已经不存在的 run_robot.webbrowser。
+                browser.assert_called_once()
+                self.assertEqual(browser.call_args.args[0], "http://127.0.0.1:8080/")
             finally:
                 os.chdir(old_cwd)
         finally:
