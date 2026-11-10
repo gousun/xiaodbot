@@ -1366,6 +1366,17 @@ class TrialPipeline:
                 attribution_preview = None
         visual_request = self._camera is not None or regex_request
         vision_wait_policy = "program_all_turns" if self._camera is not None else "opportunistic"
+        if self._camera is None and self._decider is not None:
+            # 绑定了 typed decider、又没有"程序级每轮带图"策略时，决策才是视觉
+            # 意图的唯一来源。显式 use_camera=False 要压过关键词正则（"你知道相机
+            # 多少钱吗"不是视觉问题）；决策不可用/降级时快速退化为 opportunistic，
+            # 不能因为一个关键词就加 10 秒强制等帧。这段契约写在上面的注释里，
+            # 但此前完全没落到代码上，导致"没有 decider 时正则生效、有 decider
+            # 时反而只看正则"的反向行为。
+            visual_request = bool(
+                decision is not None
+                and getattr(decision, "available", False)
+                and getattr(decision, "use_camera", False))
         if enrollment_console_required or enrollment_active:
             visual_request = False
             vision_wait_policy = "opportunistic"
