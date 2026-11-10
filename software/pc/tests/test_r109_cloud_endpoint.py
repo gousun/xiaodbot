@@ -118,7 +118,10 @@ class CloudEndpointStoreTests(unittest.TestCase):
         self.assertEqual(broken.load_error, 'stored_endpoint_invalid')
         self.assertFalse(broken.status()['ready'])
 
-    def test_import_prefers_one_shot_http_voice_provider(self):
+    def test_import_takes_asr_from_mimo_but_leaves_tts_empty(self):
+        # 上板实测结论：ASR 可以用 MiMo 的一次性 HTTP，TTS 不行——固件只实现了
+        # Ark 的逐行 JSON 单向流。所以这里断言「ASR 有值、TTS 三项留空、有提示」，
+        # 而不是把 MiMo 的 voice 名字预填进 Ark 的表单。
         (self.root / 'config.json').write_text(json.dumps({
             'llm': {'base_url': 'https://api.deepseek.com/', 'api_key': 'sk-llm',
                     'model': 'deepseek-flash'},
@@ -134,8 +137,10 @@ class CloudEndpointStoreTests(unittest.TestCase):
         self.assertEqual(result['suggested']['asr_url'],
                          'https://api.xiaomimimo.com/v1/chat/completions')
         self.assertEqual(result['suggested']['llm_url'], 'https://api.deepseek.com')
-        self.assertEqual(result['suggested']['tts_voice'], 'mimo_default')
-        self.assertEqual(result['notes'], [])
+        self.assertEqual(result['suggested']['tts_url'], '')
+        self.assertEqual(result['suggested']['tts_key'], '')
+        self.assertEqual(result['suggested']['tts_voice'], '')
+        self.assertTrue(any('TTS' in note for note in result['notes']))
 
     def test_import_explains_that_ark_asr_cannot_run_on_device(self):
         (self.root / 'config.json').write_text(json.dumps({
@@ -150,6 +155,8 @@ class CloudEndpointStoreTests(unittest.TestCase):
         self.assertEqual(result['suggested']['asr_url'], '')
         self.assertEqual(result['suggested']['tts_url'],
                          'https://openspeech.bytedance.com/api/v3/plan/tts/unidirectional')
+        self.assertEqual(result['suggested']['tts_voice'], 'zh_female_vv_uranus_bigtts')
+        self.assertEqual(result['suggested']['tts_resource'], 'seed-tts-2.0')
         self.assertTrue(any('WebSocket' in note for note in result['notes']))
 
 

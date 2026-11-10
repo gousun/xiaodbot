@@ -196,9 +196,10 @@ class CloudEndpoint:
     def import_from_config(self):
         """把 PC 现有配置映射成设备可用的形式，返回值只用于预填表单。
 
-        优先取 ``voice_provider_rollback_r30``：那是 MiMo，ASR 与 TTS 都是
-        一次性 HTTP + SSE，设备能实现。顶层的 Ark ASR 是 WebSocket 流式，
-        设备端没有对应能力，只能提示用户另配。
+        ASR 取 ``voice_provider_rollback_r30`` 里的 MiMo：一次性 HTTP + base64，
+        设备能实现。TTS 反过来只看顶层 Ark：上板实测确认 MiMo 的 TTS 挂在
+        chat/completions 的 SSE 上，而固件只实现了 Ark 的逐行 JSON 单向流，
+        两者请求体与响应体都不兼容，预填过去等于把设备指到一条死路上。
         """
         try:
             config = json.loads(self.config_path.read_text(encoding='utf-8'))
@@ -236,6 +237,9 @@ class CloudEndpoint:
             suggested['tts_resource'] = str(top_tts.get('resource_id') or ARK_TTS_RESOURCE)
             notes.append('TTS 已按 Ark 单向流填写，设备端按 PCM 16 kHz 解析。')
         elif tts.get('provider') == 'mimo' and tts.get('base_url'):
-            notes.append('PC 的 MiMo TTS 是 chat/completions 流式协议，设备端只实现了 '
-                         'Ark 单向流，需要在设置里手动填 Ark 的接口。')
+            # 故意不预填 tts_url/tts_key/tts_voice：填一条设备发不出去的地址，
+            # 比留空更糟——用户会以为保存完就能说话。空着并把原因写在 notes 里，
+            # 控制台会把这些提示显示在表单上方。
+            notes.append('PC 的 TTS 是 MiMo 的 chat/completions 流式协议，设备端只实现了 '
+                         'Ark 单向流，TTS 三项需要手动填写 Ark 的接口。')
         return {'ok': True, 'suggested': suggested, 'notes': notes}

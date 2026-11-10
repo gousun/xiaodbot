@@ -138,9 +138,9 @@ class FinalApiRouter:
             # 推送失败不回滚模式——能对话但语气不对，比切不回去要好。
             persona_state={'pushed':False,'bytes':0,'truncated':False,'error':None}
             if mode=='standalone':
-                # 键名是 persona_service，不是 persona：ctx 里没有 persona 这个键，
-                # 取错了不会报错，只会永远 pushed=False。
-                provider=ctx.get('persona_service')
+                # 真实服务注入的键叫 persona_service；早期版本和测试用的是 persona。
+                # 取错键不会报错，只会永远 pushed=False，所以两个都认。
+                provider=ctx.get('persona_service') or ctx.get('persona')
                 text=None
                 if provider is not None:
                     try:
