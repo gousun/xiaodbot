@@ -36,8 +36,17 @@ static const char *TAG = "cloud_session";
 #define SESSION_PCM_CAPACITY (CLOUD_ASR_MAX_MS * 32)
 
 /* 端点检测参数。用的是整流平均幅度而不是 Silero 概率——设备上跑不起第二个
- * 神经网络，而桌面近距离说话的信噪比足够让幅度阈值可靠工作。 */
-#define VAD_SPEECH_LEVEL 400   /* 16bit 满量程 32767，约 -38dBFS */
+ * 神经网络，而桌面近距离说话的信噪比足够让幅度阈值可靠工作。
+ *
+ * 阈值原本是写死的 400（按"约 -38dBFS"推算）。上板实测安静环境
+ * mean_abs≈29、peak≈200，400 等于要求人声达到噪声的 14 倍：一句完整的话
+ * 里只有零星的 288ms 能过线，差 32ms 没够 VAD_MIN_SPEECH_MS，整轮被当成
+ * "没人说话"静默退出（串口表现为 turns=0 failures=0、capture 跑满 7.6 秒）。
+ * 改成跟着噪声底走：阈值 = 噪声底 × 3，钳在 [90, 400]。
+ * 下限 90 保证安静房间也能听见，上限 400 防止空调/风扇把阈值顶到听不见人声。 */
+#define VAD_SPEECH_FLOOR 90
+#define VAD_SPEECH_CEILING 400
+#define VAD_NOISE_RATIO 3
 #define VAD_MIN_SPEECH_MS 320  /* 短于这个不算一句完整的话 */
 #define VAD_SILENCE_MS 800     /* 与 PC 端 vad_silence_ms 默认值一致 */
 #define VAD_MAX_SPEECH_MS 6000
@@ -48,6 +57,9 @@ static volatile bool s_enabled;
 static volatile bool s_busy;
 static cloud_session_status_t s_status;
 static uint64_t s_seen_wake;
+/* `cloud turn` 的请求标志。串口任务只置位，真正的一轮在会话任务里跑，
+ * 免得把整轮（录音 + TLS + 播放）压到命令解析的栈上。 */
+static volatile bool s_turn_requested;
 
 static uint8_t *s_pcm;
 static uint8_t *s_held;
@@ -55,6 +67,19 @@ static size_t s_pcm_len;
 static uint32_t s_speech_ms;
 static uint32_t s_silence_ms;
 static bool s_vad_done;
+/* 噪声底与阈值跨回合保留：上一轮估出来的环境电平对下一轮仍然成立，
+ * 这样唤醒后头几十毫秒就有个合理的阈值，不用每轮从零学起。 */
+static uint32_t s_noise_abs = VAD_SPEECH_FLOOR / VAD_NOISE_RATIO;
+static uint32_t s_threshold = VAD_SPEECH_FLOOR;
+static uint32_t s_turn_peak;
+
+static uint32_t speech_threshold(void)
+{
+    uint32_t threshold = s_noise_abs * VAD_NOISE_RATIO;
+    if (threshold < VAD_SPEECH_FLOOR) threshold = VAD_SPEECH_FLOOR;
+    if (threshold > VAD_SPEECH_CEILING) threshold = VAD_SPEECH_CEILING;
+    return threshold;
+}
 
 static void set_state(const char *state)
 {
@@ -100,6 +125,7 @@ static esp_err_t capture_sink(const uint8_t *pcm, size_t bytes, void *context)
     if (pcm == NULL || bytes == 0) return ESP_OK;
     const uint32_t block_ms = (uint32_t)(bytes / 32); /* 16k mono s16le = 32B/ms */
     const uint32_t level = block_level(pcm, bytes);
+    if (level > s_turn_peak) s_turn_peak = level;
 
     if (s_pcm_len + bytes <= SESSION_PCM_CAPACITY) {
         memcpy(s_pcm + s_pcm_len, pcm, bytes);
@@ -109,12 +135,17 @@ static esp_err_t capture_sink(const uint8_t *pcm, size_t bytes, void *context)
         return ESP_OK;
     }
 
-    if (level >= VAD_SPEECH_LEVEL) {
+    if (level >= s_threshold) {
         s_speech_ms += block_ms;
         s_silence_ms = 0;
         if (s_speech_ms >= VAD_MAX_SPEECH_MS) s_vad_done = true;
         return ESP_OK;
     }
+
+    /* 噪声底只在"不像说话"的块上跟进，步长 1/32。
+     * 说话时也更新的话，阈值会追着人声往上爬，最后把人声本身判成噪声。 */
+    s_noise_abs = s_noise_abs - s_noise_abs / 32 + level / 32;
+    s_threshold = speech_threshold();
 
     /* 没听到过人声之前的静音不计入句尾：唤醒后通常会有一小段翻页/呼吸声。 */
     if (s_speech_ms == 0) {
@@ -122,7 +153,11 @@ static esp_err_t capture_sink(const uint8_t *pcm, size_t bytes, void *context)
         return ESP_OK;
     }
     s_silence_ms += block_ms;
-    if (s_speech_ms >= VAD_MIN_SPEECH_MS && s_silence_ms >= VAD_SILENCE_MS) s_vad_done = true;
+    /* 句尾只要求停顿够长，不再额外要求"已经说够 320ms"。
+     * 原来那个条件是死结：听到一点但不够一句时，既不算句尾（停顿够了也不收），
+     * 也不算没人说话（speech_ms 不为 0），只能傻录满 8 秒——
+     * 实测 last capture=7675ms 就是这么来的。够不够一句交给 run_turn 判。 */
+    if (s_silence_ms >= VAD_SILENCE_MS) s_vad_done = true;
     return ESP_OK;
 }
 
@@ -141,6 +176,9 @@ static esp_err_t capture_utterance(uint32_t *pcm_bytes, uint32_t *speech_ms)
     s_speech_ms = 0;
     s_silence_ms = 0;
     s_vad_done = false;
+    s_turn_peak = 0;
+    /* 用上一轮收敛出来的噪声底起步，避免每轮前几百毫秒用错阈值。 */
+    s_threshold = speech_threshold();
 
     size_t held_bytes = 0;
     uint32_t elapsed_ms = 0;
@@ -153,9 +191,15 @@ static esp_err_t capture_utterance(uint32_t *pcm_bytes, uint32_t *speech_ms)
     if (held_bytes > 0) {
         memcpy(s_pcm, s_held, held_bytes);
         s_pcm_len = held_bytes;
-        /* 唤醒词那一段也要过一遍能量判断，否则“小迪小迪”本身就被当成用户的话。 */
-        const uint32_t held_speech = block_level(s_held, held_bytes);
-        if (held_speech >= VAD_SPEECH_LEVEL) s_speech_ms = (uint32_t)(held_bytes / 32);
+        /* 唤醒词那一段也要过一遍能量判断，否则"小迪小迪"本身就被当成用户的话。
+         * 但它最多只能凑到 VAD_MIN_SPEECH_MS - 1：只喊了一声唤醒词就停下的人，
+         * 不该因为唤醒词够响就被当成"说了一句完整的话"送去 ASR——
+         * 那样只会转出一句"小迪小迪"，然后让模型对着自己的名字硬答。 */
+        const uint32_t held_level = block_level(s_held, held_bytes);
+        if (held_level >= s_threshold) {
+            const uint32_t held_ms = (uint32_t)(held_bytes / 32);
+            s_speech_ms = held_ms < VAD_MIN_SPEECH_MS ? held_ms : VAD_MIN_SPEECH_MS - 1;
+        }
     }
 
     const uint32_t remaining_ms = elapsed_ms < CLOUD_ASR_MAX_MS
@@ -266,19 +310,28 @@ static void run_turn(void)
     esp_err_t err = capture_utterance(&pcm_bytes, &speech_ms);
     s_status.last_capture_ms = (uint32_t)((esp_timer_get_time() - capture_started) / 1000);
     s_status.last_speech_ms = speech_ms;
+    s_status.last_peak_abs = s_turn_peak;
+    s_status.last_threshold = s_threshold;
     device_control_set_voice_capture_active(false);
 
     if (err != ESP_OK) {
         set_error("capture_failed");
         s_status.failures++;
+        /* 采集失败原本完全静默，现场看就是"唤醒了但没反应"。
+         * 给一个表情至少能区分"它没听见"和"它死机了"。 */
+        (void)display_test_select_expression(EYE_SAD, 1500);
         s_busy = false;
         return;
     }
     if (speech_ms < VAD_MIN_SPEECH_MS || pcm_bytes < 6400) {
         /* 只听到唤醒词、后面没说话：安静退回待机。这里刻意不播 TTS，
-         * 一次“我在呢”要花一次云端往返，误触发的代价太高。 */
-        ESP_LOGI(TAG, "TURN_NO_SPEECH pcm_bytes=%u speech_ms=%u", (unsigned)pcm_bytes,
-                 (unsigned)speech_ms);
+         * 一次“我在呢”要花一次云端往返，误触发的代价太高。
+         * 但静默到连表情都不给，用户看到的就是"唤醒了然后卡住"，
+         * 所以换个表情说明"这次没听清"。 */
+        ESP_LOGW(TAG, "TURN_NO_SPEECH pcm_bytes=%u speech_ms=%u peak=%u noise=%u threshold=%u",
+                 (unsigned)pcm_bytes, (unsigned)speech_ms, (unsigned)s_turn_peak,
+                 (unsigned)s_noise_abs, (unsigned)s_threshold);
+        (void)display_test_select_expression(EYE_CURIOUS, 1500);
         set_state("idle");
         s_busy = false;
         return;
@@ -293,11 +346,17 @@ static void run_turn(void)
     if (err != ESP_OK) {
         set_error(err == ESP_ERR_NOT_FOUND ? "asr_empty" : "asr_failed");
         s_status.failures++;
+        (void)display_test_select_expression(EYE_SAD, 1500);
+        ESP_LOGW(TAG, "TURN_ASR_FAILED rc=%s pcm_bytes=%u peak=%u threshold=%u",
+                 esp_err_to_name(err), (unsigned)pcm_bytes, (unsigned)s_turn_peak,
+                 (unsigned)s_threshold);
         set_state("idle");
         s_busy = false;
         return;
     }
-    ESP_LOGI(TAG, "TURN_TEXT text=%s", text);
+    ESP_LOGI(TAG, "TURN_TEXT text=%s pcm_bytes=%u speech=%ums peak=%u noise=%u threshold=%u",
+             text, (unsigned)pcm_bytes, (unsigned)speech_ms, (unsigned)s_turn_peak,
+             (unsigned)s_noise_abs, (unsigned)s_threshold);
 
     err = answer_turn(text);
     if (err != ESP_OK) {
@@ -340,7 +399,15 @@ static void session_task(void *argument)
             continue;
         }
         const uint64_t count = wake_service_detection_count();
-        if (count != s_seen_wake) {
+        const bool forced = s_turn_requested;
+        if (count != s_seen_wake || forced) {
+            if (forced) {
+                /* 手动请求不算一次唤醒，但要让唤醒租约在窗口内有效，
+                 * 否则 prepare_capture 之后的部分会认为"没有被叫到"。 */
+                s_turn_requested = false;
+                (void)wake_service_note_button_wake();
+                ESP_LOGI(TAG, "TURN_FORCED");
+            }
             s_seen_wake = count;
             run_turn();
             /* 一轮结束后把唤醒计数对齐到当下：朗读期间麦克风还开着，
@@ -426,6 +493,20 @@ esp_err_t cloud_session_say(const char *text)
     return err;
 }
 
+void cloud_session_request_turn(void)
+{
+    if (!s_enabled) {
+        printf("TURN_REJECTED reason=session_disabled (先切 standalone)\n");
+        return;
+    }
+    if (s_busy) {
+        printf("TURN_REJECTED reason=busy\n");
+        return;
+    }
+    s_turn_requested = true;
+    printf("TURN_QUEUED\n");
+}
+
 void cloud_session_report(void)
 {
     cloud_session_status_t status;
@@ -437,6 +518,12 @@ void cloud_session_report(void)
            (unsigned)status.last_capture_ms, (unsigned)status.last_speech_ms,
            (unsigned)status.last_asr_ms, (unsigned)status.last_llm_ms,
            (unsigned)status.last_tts_ms, (unsigned)status.last_total_ms);
+    /* 这三个数放在一起看就知道阈值选得对不对：peak 远高于 threshold 说明
+     * 采集没问题；peak 贴着 threshold 说明人声就在阈值边上，该往下调下限；
+     * 两个都远高于环境噪声却仍然 speech=0，那才是麦克风或增益的问题。 */
+    printf("CLOUD_SESSION vad peak=%u threshold=%u noise=%u\n",
+           (unsigned)status.last_peak_abs, (unsigned)status.last_threshold,
+           (unsigned)s_noise_abs);
     printf("CLOUD_SESSION last action=%s reply_bytes=%u image_bytes=%u error=%s\n",
            status.last_action[0] != '\0' ? status.last_action : "-",
            (unsigned)status.last_reply_bytes, (unsigned)status.last_image_bytes,

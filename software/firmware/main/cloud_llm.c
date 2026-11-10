@@ -22,7 +22,9 @@ static const char *TAG = "cloud_llm";
 #define LLM_RESPONSE_MAX 8192
 #define LLM_USER_MAX 512
 #define LLM_HISTORY_USER 128
-#define LLM_HISTORY_REPLY 256
+/* 存的是带上 JSON 外壳的历史助手消息：reply 本身限 60 字（UTF-8 约 180 字节），
+ * 加 {"reply":"…","action":{"name":"…"}} 这层包装后 256 已经不够，放到 384。 */
+#define LLM_HISTORY_REPLY 384
 
 static char s_history_user[CLOUD_LLM_TURNS][LLM_HISTORY_USER];
 static char s_history_reply[CLOUD_LLM_TURNS][LLM_HISTORY_REPLY];
@@ -65,12 +67,30 @@ static void copy_utf8(char *dst, size_t capacity, const char *src)
     dst[length] = '\0';
 }
 
-static void history_push(const char *user, const char *reply)
+static void history_push(const char *user, const char *reply, const char *action)
 {
     memset(s_history_user[s_history_next], 0, LLM_HISTORY_USER);
     memset(s_history_reply[s_history_next], 0, LLM_HISTORY_REPLY);
     copy_utf8(s_history_user[s_history_next], LLM_HISTORY_USER, user);
-    copy_utf8(s_history_reply[s_history_next], LLM_HISTORY_REPLY, reply);
+    /* 存回"模型本该输出的那个 JSON"，不是解析后的纯文本。
+     * 教训来自实测：助手消息是纯文本时，模型下一轮会照着自己的口吻继续聊，
+     * 一次漂移就自我强化——连续两轮回复都不带 action，机器人只说话不动作。
+     * 把它还原成 {\"reply\":...,\"action\":{...}} 的形态，历史里才有可模仿的示例。 */
+    char composed[LLM_HISTORY_REPLY];
+    cloud_json_writer_t writer;
+    cloud_json_writer_init(&writer, composed, sizeof(composed));
+    cloud_json_puts(&writer, "{\"reply\":");
+    cloud_json_put_string(&writer, reply, strlen(reply));
+    if (action != NULL && action[0] != '\0') {
+        cloud_json_puts(&writer, ",\"action\":{\"name\":");
+        cloud_json_put_string(&writer, action, strlen(action));
+        cloud_json_puts(&writer, "}}");
+    } else {
+        cloud_json_puts(&writer, "}");
+    }
+    /* 拼装失败（回复过长）就退回纯文本：历史少一层包装，总比塞半截 JSON 强。 */
+    copy_utf8(s_history_reply[s_history_next], LLM_HISTORY_REPLY,
+              writer.overflow ? reply : composed);
     s_history_next = (s_history_next + 1) % CLOUD_LLM_TURNS;
     if (s_history_count < CLOUD_LLM_TURNS) s_history_count++;
 }
@@ -425,7 +445,7 @@ esp_err_t cloud_llm_ask_with_image(const char *user_text, size_t length, const u
         s_failures++;
         return ESP_ERR_NOT_FOUND;
     }
-    history_push(user_text, out->reply);
+    history_push(user_text, out->reply, out->has_action ? out->action : NULL);
     ESP_LOGI(TAG, "LLM_OK request_ms=%u reply_bytes=%u action=%s", (unsigned)request_ms,
              (unsigned)out->reply_bytes, out->has_action ? out->action : "-");
     return ESP_OK;

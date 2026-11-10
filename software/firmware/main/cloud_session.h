@@ -29,6 +29,12 @@ typedef struct {
     uint32_t failures;
     uint32_t last_capture_ms;
     uint32_t last_speech_ms; /* 判为有人说话的有效语音时长 */
+    /* 本轮采集到的整流平均幅度峰值与当时的判定阈值。
+     * 固定阈值踩过一次坑（环境噪声 mean_abs≈29，阈值 400 等于要求人声
+     * 达到噪声的 14 倍，实测只有 288ms 过线，整轮被判没人说话），
+     * 把这两个数报出来才能在下一次现场只凭 `cloud session` 判断阈值是否合适。 */
+    uint32_t last_peak_abs;
+    uint32_t last_threshold;
     uint32_t last_asr_ms;
     uint32_t last_llm_ms;
     uint32_t last_tts_ms;
@@ -48,5 +54,12 @@ void cloud_session_get_status(cloud_session_status_t *out);
 /* 串口用：`cloud say <文本>` 跳过录音直接跑一轮，方便不接麦克风时调云端链路。
  * 阻塞到这一轮结束（或在任务里异步执行后立即返回）。 */
 esp_err_t cloud_session_say(const char *text);
+
+/* 串口用：`cloud turn` 请求一整轮「录音 → ASR → LLM → 动作 → TTS」。
+ *
+ * 和 `cloud say` 的区别是它真的走录音和端点检测，只是不需要唤醒词。
+ * 这样"唤醒之后"的整段编排可以单独验，出问题时能确定问题在唤醒词识别
+ * 还是在编排，不用每次叫人对着板子喊。 */
+void cloud_session_request_turn(void);
 
 void cloud_session_report(void);

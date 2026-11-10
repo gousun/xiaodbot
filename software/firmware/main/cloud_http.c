@@ -13,7 +13,12 @@
 
 static const char *TAG = "cloud_http";
 
-#define CLOUD_HTTP_LINE_MAX (32 * 1024)
+/* 行缓冲的起点与上限。TTS 的响应是"一行一整句音频"，行有多长由服务端分句决定：
+ * 实测短句每行几 KB，但长句单行能超过 32KB，硬顶在这里就会 HTTP_LINE_TOO_LONG，
+ * 表现是"语音识别和思考都成功，最后一声不响"。所以缓冲从 32KB 起步按需翻倍，
+ * 上限放到 256KB（PSRAM 有 4MB 余量，够一整句 10 秒音频的 base64）。 */
+#define CLOUD_HTTP_LINE_MIN (32 * 1024)
+#define CLOUD_HTTP_LINE_MAX (256 * 1024)
 #define CLOUD_HTTP_READ_SLICE 1024
 #define CLOUD_HTTP_ERROR_PREVIEW 120
 
@@ -326,11 +331,27 @@ typedef struct {
     char *line;
     size_t used;
     size_t capacity;
+    size_t max_capacity;
     bool overflow;
     cloud_http_line_fn_t on_line;
     cloud_http_stop_fn_t stop;
     void *context;
 } lines_state_t;
+
+/* 行装满了就翻倍，而不是直接判失败。返回 false 只代表到了硬上限，
+ * 那时候再报 TOO_LONG 才是真的异常。 */
+static bool grow_line(lines_state_t *state)
+{
+    if (state->capacity >= state->max_capacity) return false;
+    size_t next = state->capacity * 2;
+    if (next > state->max_capacity) next = state->max_capacity;
+    char *grown = heap_caps_realloc(state->line, next, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (grown == NULL) grown = heap_caps_realloc(state->line, next, MALLOC_CAP_8BIT);
+    if (grown == NULL) return false;
+    state->line = grown;
+    state->capacity = next;
+    return true;
+}
 
 static esp_err_t flush_line(lines_state_t *state)
 {
@@ -358,7 +379,7 @@ static esp_err_t lines_chunk(const char *data, size_t length, void *context)
             }
             continue;
         }
-        if (state->used + 1 >= state->capacity) {
+        if (state->used + 1 >= state->capacity && !grow_line(state)) {
             state->overflow = true;
             return ESP_ERR_INVALID_SIZE;
         }
@@ -374,16 +395,17 @@ esp_err_t cloud_http_post_lines(const cloud_http_request_t *request, cloud_http_
     if (on_line == NULL) return ESP_ERR_INVALID_ARG;
     if (out != NULL) memset(out, 0, sizeof(*out));
 
-    /* 32KB 行缓冲：TTS 的每条 data 分片都在几 KB 级，但要给异常服务端留余量。
+    /* 32KB 起步：TTS 的短句每条分片都在几 KB 级，长句再按需翻倍。
      * 优先放 PSRAM，避免 TLS 握手期间再向内部 RAM 要 32KB。 */
-    lines_state_t state = {.capacity = CLOUD_HTTP_LINE_MAX, .on_line = on_line,
+    lines_state_t state = {.max_capacity = CLOUD_HTTP_LINE_MAX, .on_line = on_line,
                            .stop = stop, .context = context};
-    state.line = heap_caps_malloc(CLOUD_HTTP_LINE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    state.capacity = CLOUD_HTTP_LINE_MIN;
+    state.line = heap_caps_malloc(state.capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (state.line == NULL) {
-        state.line = heap_caps_malloc(CLOUD_HTTP_LINE_MAX, MALLOC_CAP_8BIT);
+        state.line = heap_caps_malloc(state.capacity, MALLOC_CAP_8BIT);
     }
     if (state.line == NULL) {
-        ESP_LOGE(TAG, "HTTP_LINE_BUFFER_FAILED bytes=%u", (unsigned)CLOUD_HTTP_LINE_MAX);
+        ESP_LOGE(TAG, "HTTP_LINE_BUFFER_FAILED bytes=%u", (unsigned)state.capacity);
         return ESP_ERR_NO_MEM;
     }
 

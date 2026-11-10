@@ -282,6 +282,9 @@ esp_err_t cloud_action_execute(const char *name)
     if (build != ESP_OK) {
         s_unknown++;
         snprintf(s_last_name, sizeof(s_last_name), "%s", name != NULL ? name : "");
+        /* 模型编了个表里没有的动作名时，原来只加一个计数器就走了：
+         * 现场表现是"能说会道但一下都不动"，日志里一句都没有。 */
+        ESP_LOGW(TAG, "ACTION_UNKNOWN name=%s", name != NULL ? name : "-");
         return build;
     }
     /* 表情早于动作一点点亮起来，观感上才像“想好了再做”。

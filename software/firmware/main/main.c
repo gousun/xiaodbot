@@ -891,7 +891,7 @@ static void print_help(void)
         printf("BOOT_BUSY display_initialization_in_progress\n");
         return;
     }
-    printf("COMMANDS: help | netcfg <base64-json> | net status | mode [pc|standalone] | cloud [status|time|net|session|prompt|action] | cloud tts <text> | cloud asr <ms> | cloud llm <text> | cloud say <text> | cloud shot | i2c | status | tone | sound | record | loop | codecprobe | selfloop | adcprobe | adcreset | play | dump | led | breathe | servo 0..5 | servo sweep 0..5 | motor 1..2 | hold 1|2|both | screen [test|info|clear|white|compat|status] | camera [probe|info|capture|dump|off] | stop [motion]\n");
+    printf("COMMANDS: help | netcfg <base64-json> | net status | mode [pc|standalone] | cloud [status|time|net|session|prompt|action] | cloud tts <text> | cloud asr <ms> | cloud llm <text> | cloud say <text> | cloud turn | cloud shot | i2c | status | tone | sound | record | loop | codecprobe | selfloop | adcprobe | adcreset | play | dump | led | breathe | servo 0..5 | servo sweep 0..5 | motor 1..2 | hold 1|2|both | screen [test|info|clear|white|compat|status] | camera [probe|info|capture|dump|off] | stop [motion]\n");
 }
 
 /* 云端自检放在独立任务里跑：TLS 握手要几 KB 栈，而且一次 TTS 会占用
@@ -1022,6 +1022,12 @@ static void handle_line(char *line)
     }
     if (strcmp(line, "cloud session") == 0) {
         cloud_session_report();
+        return;
+    }
+    /* `cloud turn`：真跑一轮录音 → ASR → LLM → 动作 → TTS，但不需要唤醒词。
+     * 用来把"唤醒之后"的编排和"唤醒词识别"分开验。 */
+    if (strcmp(line, "cloud turn") == 0) {
+        cloud_session_request_turn();
         return;
     }
     char *tokens[3] = {0};

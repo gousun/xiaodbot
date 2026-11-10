@@ -637,7 +637,15 @@ void device_control_on_ws_disconnected(void)
     s_state.connected = false;
     s_state.session_ready = false;
     s_session_id[0] = '\0';
-    locked_state_stop(false, "ws_disconnected");
+    /* 独立模式下 WS 断线是常态——本来就没有 PC。这里再去 locked_state_stop()
+     * 会做三件坏事：把正在播放的云端动作当场掐掉（s_action_active 清零）、
+     * 在输出仍活跃时挂起 s_stop_pending（之后所有动作都 INVALID_STATE）、
+     * 以及每次重连失败都 reset 一次表情（实测每 3 秒一次，脸一直在闪）。
+     * 独立模式的动作所有权归云端会话，PC 侧的安全由心跳看门狗兜底，
+     * 所以这里只清链路状态，不碰输出。 */
+    if (run_mode_get() != DEVICE_RUN_MODE_STANDALONE) {
+        locked_state_stop(false, "ws_disconnected");
+    }
     s_last_frame_us = 0;
     xSemaphoreGive(s_state_mutex);
 }
@@ -683,7 +691,15 @@ static esp_err_t action_begin_locked(const device_action_t *action, uint32_t seq
                                      const char *command_id, uint32_t epoch)
 {
     if (action == NULL || command_id == NULL) return ESP_ERR_INVALID_ARG;
-    if (!s_mode_confirmed || s_state.manual_mode || !s_pwm_ready || s_action_active ||
+    /* s_mode_confirmed 只有 PC 下发 DEVICE_OP_MODE 时才会置真，而那条命令本身
+     * 要求 session_ready——独立模式没有 PC，这个标志就永远是 false，云端拟出的
+     * 动作会被整批拒掉。现场表现是"听懂也答了、就是不动"，且日志只有一行
+     * ACTION_REJECTED rc=ESP_ERR_INVALID_STATE。独立模式没有别人能确认模式，
+     * 运行模式本身就是那个确认，这里直接豁免。
+     * 其余安全闸门（手动模式、急停、PWM 未就绪、动作占用、turn_id 去重）一个都不放宽。 */
+    const bool mode_confirmed =
+        s_mode_confirmed || run_mode_get() == DEVICE_RUN_MODE_STANDALONE;
+    if (!mode_confirmed || s_state.manual_mode || !s_pwm_ready || s_action_active ||
         s_action_report_pending ||
         atomic_load_explicit(&s_stop_pending, memory_order_acquire) ||
         s_stop_retry_pending || s_global_stop_pending ||
