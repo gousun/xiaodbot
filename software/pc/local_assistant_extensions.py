@@ -1,11 +1,159 @@
 """Explicit local experiments: infer proposals, never dispatch or commit them."""
 import json
 import copy
+import re
 import threading
 import time
 import uuid
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
+
+
+# 判断“这一轮到底有没有动作要求”：有动作词就不当闲聊，微动作规则不介入。
+_CHAT_ACTION_WORDS = re.compile(
+    r'挥|点头|摇头|转|走|退|抬|举|放|伸|抱|迈|动一下|动动|前进|后退|转身')
+# 用户是否真的要求了位移/转向：没有这类词就不接受任何履带通道。
+# 覆盖短说法（右转/左转/转一下/往前走/直行），否则合法履带会被误清空。
+_MOVE_WORDS = re.compile(
+    r'转|走|退|进|挪|移|靠近|过去|过来|往前|往后|向左|向右|跟着我|离我|直行|开动')
+_TURN_WORDS = re.compile(r'转|掉头|旋转|原地打转')
+_MOVE_REQUEST = re.compile(
+    r'前进|往前走|后退|往后退|靠近|直行|左转|右转|转向|转身|转半圈|掉头|转一下|转一点|走|退')
+_NO_ACTION = re.compile(r'别|不要|不用|停止|停下|取消')
+
+
+def _fallback_move(text):
+    """明确要求移动却拿到无关动作时的确定性兜底（带停车点，符合 compact schema）。
+
+    只用于「用户已经明确说了方向」而模型给出挥手/点头/全零轨迹的情形；
+    闲聊与「别动」不介入。首末归零、单一通道、幅度比内置 loop 动作更保守。
+    """
+    small = bool(re.search(r'一点点|一点|一下', text))
+    if _TURN_WORDS.search(text):
+        name, duration = 'turn', 1200
+        sign = -1 if '右' in text else 1
+        peak = sign * (0.2 if small else 0.4)
+    else:
+        name, duration = 'linear', 1000
+        sign = -1 if any(w in text for w in ('退', '后')) else 1
+        peak = sign * (0.2 if small else 0.3)
+    tracks = {'linear': [], 'turn': []}
+    tracks[name] = [[0, 0], [duration // 2, peak], [duration, 0]]
+    return {'duration_ms': duration, 'posture': 'auto', 'joints': {}, 'tracks': tracks}
+
+
+def _tracks_sane(tracks, *, limit=0.5, max_ms=3000):
+    """履带曲线必须首末归零、峰值受限、总时长受限，否则整条不采纳。"""
+    for name, curve in tracks.items():
+        if name not in ('linear', 'turn'):
+            return False
+        if not curve:
+            continue                      # 空通道是合法的占位，不参与校验
+        points = [p for p in curve if isinstance(p, (list, tuple)) and len(p) == 2]
+        if len(points) != len(curve) or len(points) < 2:
+            return False
+        if points[0][0] != 0 or abs(points[0][1]) > 1e-9:
+            return False
+        if abs(points[-1][1]) > 1e-9 or points[-1][0] > max_ms:
+            return False
+        if any(abs(v) > limit for _, v in points):
+            return False
+        if any(b[0] <= a[0] for a, b in zip(points, points[1:])):
+            return False
+    return True
+
+
+def _limit_arm_swing(joints, *, cap=112.0):
+    """普通对话里的手臂轻摆限幅：峰值截到 cap（中立 90 时约 22 度）。
+
+    4B 会把手臂一律拉到 135..160（基础提示词里「普通抬手可到 135..160」太强），
+    提示词覆盖无效。这里按首点等比例缩小整条曲线，保留形状与起止姿态，
+    只作用于「用户没有要求动作」的轮次；显式挥手仍是 150，不受影响。
+    """
+    for name, curve in joints.items():
+        if 'arm' not in name or not isinstance(curve, list):
+            continue
+        pts = [p for p in curve
+               if isinstance(p, (list, tuple)) and len(p) == 2]
+        if not pts or len(pts) != len(curve):
+            continue
+        base = pts[0][1]
+        peak = max(p[1] for p in pts)
+        if peak <= cap:
+            continue
+        span = peak - base
+        if span <= 0:
+            continue
+        scale = (cap - base) / span
+        for p in curve:
+            if isinstance(p, list):
+                p[1] = round(base + (p[1] - base) * scale, 3)
+
+
+def _fix_track_direction(tracks, text):
+    """方向词明确时强制履带符号：左转=turn 正、右转=turn 负；进=linear 正、退=负。
+
+    4B 常把「左转」也写成负值。用户说了方向却执行成反方向，属于执行错误，
+    这里只翻符号、不改幅度与形状；没说方向（转半圈/转身）时保留模型的判断。
+    """
+    for name, want in (('turn', -1 if '右' in text else (1 if '左' in text else 0)),
+                       ('linear', -1 if any(w in text for w in ('退', '后')) else
+                        (1 if any(w in text for w in ('进', '前', '走', '靠近', '过来')) else 0))):
+        curve = tracks.get(name)
+        if not want or not isinstance(curve, list):
+            continue
+        pts = [p for p in curve if isinstance(p, (list, tuple)) and len(p) == 2]
+        if not pts:
+            continue
+        peak = max((p[1] for p in pts), key=abs)
+        if peak and (peak > 0) != (want > 0):
+            for p in curve:
+                if isinstance(p, list):
+                    p[1] = -p[1]
+
+
+def constrain_chat_gesture(text, value):
+    """收束模型自由发挥的部分，动与不动仍由模型决定。
+
+    ① 用户没有要求位移/转向时，任何履带通道都不采纳；允许位移时曲线须首末归零、
+       峰值不超过 0.5、总时长不超过 3 秒（整条丢弃，不改写）。
+    ② 普通对话里的手臂轻摆限幅到峰值 112，避免闲聊变成完整挥手；
+       用户明确要求挥手/抬手时完全不介入。
+    """
+    action = value.get('action')
+    if not isinstance(action, dict):
+        return value
+    text = str(text or '')
+    plain_chat = not (_CHAT_ACTION_WORDS.search(text) or _MOVE_WORDS.search(text))
+    tracks = action.get('tracks')
+    if isinstance(tracks, dict):
+        # 带历史时 4B 偶发同时给 turn 与 linear，会变成边转边走：按本轮语义二选一。
+        nonzero = [name for name, curve in tracks.items()
+                   if curve and any(abs(p[1]) > 1e-9 for p in curve
+                                    if isinstance(p, (list, tuple)) and len(p) == 2)]
+        if len(nonzero) > 1:
+            keep = 'turn' if _TURN_WORDS.search(text) else 'linear'
+            for name in tracks:
+                if name != keep:
+                    tracks[name] = []
+        _fix_track_direction(tracks, text)
+        if any(tracks.values()) and (not _MOVE_WORDS.search(text) or not _tracks_sane(tracks)):
+            for name in tracks:
+                tracks[name] = []
+    if plain_chat and isinstance(action.get('joints'), dict):
+        _limit_arm_swing(action['joints'])
+    # 长历史里刚做过挥手时，4B 会把「前进 / 左转」也生成成挥手。用户已明确
+    # 要求位移，这属于执行错误，用确定性轨迹补上，而不是让机器人原地挥手。
+    if _MOVE_REQUEST.search(text) and not _NO_ACTION.search(text):
+        has_track = isinstance(action.get('tracks'), dict) and any(
+            any(abs(p[1]) > 1e-9 for p in curve if isinstance(p, (list, tuple)) and len(p) == 2)
+            for curve in action['tracks'].values() if curve)
+        if not has_track:
+            value['action'] = _fallback_move(text)
+            return value          # 旧 action 的 tracks 可能为空，别再走下面的 null 判断
+    if not action.get('joints') and not (action.get('tracks') or {}):
+        value['action'] = None
+    return value
 
 
 def obj(properties, required=None):
@@ -67,6 +215,33 @@ class LocalAssistant:
             schema=obj({'expression':string(list(EYE_GROUPS)),'action':_ACTION_SCHEMA['properties']['action']})
             prompt+='\n'+PROMPT+'\n表情含义：'+json.dumps(EYE_GROUPS,ensure_ascii=False)
             prompt+='\n输出前最后检查：手臂保持必须posture=auto、末角留在目标位置，不能用hold；只有单独head_lift俯仰保持才能hold。另一只手要继承history里最近明确的左右，再改用相反的手臂。首点使用robot.logical_joints中目标关节的当前角度，不能用另一侧关节的角度。只输出expression与action两个字段。'
+            # 提示词只负责「语义与选择」：什么时候动、动哪个部位、什么感觉。
+            # 硬约束（手臂限幅、履带通道与曲线校验）由 constrain_chat_gesture()
+            # 在宿主层兜底，这里不再把同一条规则重复写三遍。
+            prompt+=(
+                '\n【显式动作：按表执行，不得换通道】\n'
+                '  只要句子里有转 / 走 / 进 / 退 / 挥 / 点头 / 摇头 / 抬，就是显式动作；'
+                'head_yaw 只用于摇头与看某处，不能代替转向；也不要输出 null。'
+                '位移与转向指令绝不能输出手臂或头部动作，必须写对应的履带通道。\n'
+                '  挥手 / 挥一挥 / 打招呼 / 招手 → 单侧 arm_lift 90→135..160→90，明显往返\n'
+                '  点头 → head_lift 90→72..78→90；摇头 → head_yaw 90→74→106→90，末帧回到首点\n'
+                '  左转 / 向左转 / 转半圈 / 转身 / 掉头 → 只用 turn 正值 0→0.4..0.5→0，不加 linear，关节不动\n'
+                '  右转 / 向右转 → 只用 turn 负值 0→-0.4..-0.5→0，不加 linear，关节不动\n'
+                '  走 / 前进 / 往前走 / 直行 / 靠近 / 往这边 → 只用 linear 正值 0→0.3..0.5→0，不加 turn\n'
+                '  退 / 后退 / 往后退 → 只用 linear 负值 0→-0.3..-0.5→0，不加 turn\n'
+                '  「转一点点 / 转一下 / 往前走一点」仍是履带动作，不能用转头代替；幅度取下限约 0.2..0.3。\n'
+                '  所有履带曲线首末归零、时间点严格递增。\n'
+                '  输出尽量短：每个通道最多 4 个轨迹点（含首末），只写真正要动的通道，'
+                '不要给未使用的关节或履带补长占位曲线；所有通道合并时间点不超过 6 个。\n'
+                '  抬左手 / 抬右手 / 举手 → 对应 arm_lift 抬到 135..160，末点回原角\n'
+                '  时长 900..1800ms，posture=auto，首点取 robot.logical_joints 现值。\n'
+                '【普通对话：问候、闲聊、提问给一个微动作】\n'
+                '  ① 头部最常用：head_lift 或 head_yaw，8..18 度；疑问、看向某处用 head_yaw，应答用 head_lift。\n'
+                '  ② 表达开心、收到夸奖、招呼、示意时优先改用单侧手臂轻摆（不要用头部），相对当前角 12..25 度，末点回原角。\n'
+                '  两类只挑一种；tracks 留空不要动履带；时长 800..1400ms，posture=auto。\n'
+                '【以下情形动作留空】用户说别动/不要动、情绪低落或需要安慰、'
+                'head_hold_active 为真且本轮无新要求 → action=null。'
+                'history 里出现过的动作不是本轮命令，不要沿用；本轮只按 current_user 判断。')
         elif task=='tool':
             branches=[]
             for spec in tools or []:
@@ -109,6 +284,21 @@ class LocalAssistant:
             examples=[({'current_user':'你会跳舞吗？','history':[{'role':'user','content':'转一圈。'},{'role':'assistant','content':'好呀。'}],
                         'robot':{'head_hold_active':False,'logical_joints':{}}},
                        {'expression':'curious','action':None}),
+                      ({'current_user':'你好呀，今天过得怎么样？','history':[],
+                        'robot':{'head_hold_active':False,'logical_joints':{'head_lift':90,'head_yaw':90}}},
+                       {'expression':'happy','action':{'duration_ms':900,'posture':'auto','joints':{
+                           'head_lift':[[0,90],[450,76],[900,90]]},'tracks':{}}}),
+                      ({'current_user':'外面好像在下雨诶。','history':[{'role':'user','content':'放首歌吧。'},{'role':'assistant','content':'好呀。'}],
+                        'robot':{'head_hold_active':False,'logical_joints':{'head_lift':90,'head_yaw':90}}},
+                       {'expression':'curious','action':{'duration_ms':1100,'posture':'auto','joints':{
+                           'head_yaw':[[0,90],[550,104],[1100,90]]},'tracks':{}}}),
+                      ({'current_user':'我给你带了杯咖啡哦。','history':[],
+                        'robot':{'head_hold_active':False,'logical_joints':{'head_lift':90,'head_yaw':90,'left_arm_lift':90,'right_arm_lift':90}}},
+                       {'expression':'happy','action':{'duration_ms':1000,'posture':'auto','joints':{
+                           'left_arm_lift':[[0,90],[400,106],[700,94],[1000,90]]},'tracks':{}}}),
+                      ({'current_user':'我今天真的好难过。','history':[],
+                        'robot':{'head_hold_active':False,'logical_joints':{'head_lift':90,'head_yaw':90}}},
+                       {'expression':'comfort','action':None}),
                       ({'current_user':'现在抬起右手，做个投球的样子。','history':[{'role':'user','content':'刚才转圈。'}],
                         'robot':{'head_hold_active':False,'logical_joints':{'right_arm_lift':90}}},
                        {'expression':'happy','action':{'duration_ms':1200,'posture':'auto','joints':{
@@ -195,6 +385,8 @@ class LocalAssistant:
                         '没有必要或无法形成合规动作时action=null。不得放宽物理范围或增加新的授权。')
                     continue
             break
+        if task=='emotion':
+            value=constrain_chat_gesture(payload.get('current_user'),value)
         if task=='offline':
             from conversation_agent import _finish_error
             error=_finish_error(value.get('reply',''),value.get('end_session',False),payload.get('current_user',''),[],None)

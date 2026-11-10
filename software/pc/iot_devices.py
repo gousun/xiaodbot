@@ -20,7 +20,7 @@ def parse_body(raw):
  if d['kind']=='hello':
   if set(d)!={'id','kind','model','fields'} or not isinstance(d['model'],str) or len(d['model'])>48:raise ValueError('hello')
   fields=d['fields']
-  if not isinstance(fields,dict) or not 1<=len(fields)<=8 or any(not IDENT.fullmatch(k) or v not in TYPES for k,v in fields.items()):raise ValueError('fields')
+  if not isinstance(fields,dict) or not 1<=len(fields)<=16 or any(not IDENT.fullmatch(k) or v not in TYPES for k,v in fields.items()):raise ValueError('fields')
  else:
   if set(d)!={'id','kind','mid','key','type','value'} or not isinstance(d['mid'],str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,48}',d['mid']) or not isinstance(d['key'],str) or not IDENT.fullmatch(d['key']) or d['type'] not in TYPES:raise ValueError('event')
   v=d['value'];t=d['type']

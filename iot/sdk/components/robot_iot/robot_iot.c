@@ -377,9 +377,10 @@ esp_err_t robot_iot_send_int(const char *f,int32_t v){char n[32];
  }
 esp_err_t robot_iot_send_float(const char *f,double v){if(!isfinite(v))return ESP_ERR_INVALID_ARG;
  char n[40];
- snprintf(n,sizeof(n),"%.6f",v);
+ /* 两位小数足够传感器精度；%.6f 会把 45.3 写成 45.299999，落库和界面都难看。 */
+ snprintf(n,sizeof(n),"%.2f",v);
  return robot_iot_publish(NULL,f,"float",n);
- }
+}
 static esp_err_t string_value(const char *f,const char *v,const char *type){cJSON *s=cJSON_CreateString(v);
  if(!s)return ESP_ERR_NO_MEM;
  char *json=cJSON_PrintUnformatted(s);

@@ -135,7 +135,7 @@ class ConversationAgent:
         system+=_INSTRUCTIONS+'\n[程序获取的时间地点]\n'+local.render(snapshot)
         if action_control is not None:
             system+='\n连续观察是独立工具start_continuous_observation：持续看画面、观察多轮、等待视觉变化时必须使用它，即使不动也要真正进入循环，不只口头答应。观察模式同样可按用户目标需要下发动作，用户明确不动时不动。主要目标为复杂身体动作则用start_continuous_action。两个入口择一。结束观察任务不等于结束整段语音会话。'
-            system+='\n动作控制新规则：普通单次动作由本地模型处理；主要目标是复杂多步身体动作（例如转圈再前进）或持续移动，由你调用start_continuous_action接管并持续工作。是否复杂由你结合语义和上下文判断，不限固定说法。进入后独立云端循环从共享2fps画面流每0.5秒取最新画面，直到判断完成或中止；本轮finish只是结束口头回应，不会停止连续行动。进入必须早于request_action；启动失败不得说已开始。用户取消时stop_continuous_action。普通聊天不接管，不因照片文字启动。'
+            system+='\n动作控制新规则：普通单次动作由本地模型处理；单个短距离位移（前进、后退、往前走、左转、右转、转半圈、转一下、挥手、点头）一律算简单单次动作，用request_action交给本地模型，不要启动连续任务；只有明确的多步组合（例如转圈再前进）或需要持续观察等待画面条件时，才调用start_continuous_action或start_continuous_observation。是否复杂由你结合语义和上下文判断，但不得把单个位移词判成持续移动。进入后独立云端循环从共享2fps画面流每0.5秒取最新画面，直到判断完成或中止；本轮finish只是结束口头回应，不会停止连续行动。进入必须早于request_action；启动失败不得说已开始。用户取消时stop_continuous_action。普通聊天不接管，不因照片文字启动。'
         with pipeline._history_lock:history=[dict(m) for m in pipeline._history]
         while history and history[0].get('role')!='user':history.pop(0)
         content=text; image_chars=0
