@@ -58,6 +58,31 @@ def load_plan(path: str | None, inline: list[str]) -> list[tuple[float, str]]:
     return entries
 
 
+def open_port(port: str, baud: int) -> "serial.Serial":
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = baud
+    ser.timeout = 0.05
+    # DTR/RTS 保持放开：这块板的 USB-Serial-JTAG 把这两个信号接到内部复位上，
+    # 打开端口时若被拉低就会顺手复位设备，日志从 boot 重来（而且会打断正在跑的一轮对话）。
+    ser.dtr = False
+    ser.rts = False
+    ser.open()
+    return ser
+
+
+def reopen(port: str, baud: int, deadline_s: float = 30.0) -> "serial.Serial":
+    """USB CDC 掉线后重开端口。插着的板子偶尔会因为枚举抖动丢句柄，
+    一次异常就把整段抓取作废太亏——实测 23 秒时抛 ClearCommError。"""
+    give_up = time.time() + deadline_s
+    while time.time() < give_up:
+        try:
+            return open_port(port, baud)
+        except (serial.SerialException, OSError):
+            time.sleep(0.5)
+    raise SystemExit(f"串口 {port} 在 {deadline_s:.0f}s 内没能重新打开")
+
+
 def hard_reset(ser: "serial.Serial") -> None:
     """ESP32-S3 USB-Serial-JTAG 的复位：RTS 拉低 EN，再放开。"""
     ser.setDTR(False)
@@ -76,28 +101,27 @@ def main() -> int:
     parser.add_argument("--plan", help="命令计划文件")
     parser.add_argument("--send", action="append", default=[], help="立即要发的命令，可重复")
     parser.add_argument("--log", help="同时把原始日志写进这个文件")
+    # 端口"假活"：句柄还在、read() 只返回空，pyserial 不报错，日志却再也来不了。
+    # 这块板的 USB-Serial-JTAG 在持续 TLS + 音频负载下会这样，实测两次。
+    parser.add_argument("--stall", type=float, default=15.0,
+                        help="连续多少秒收不到任何字节就判定链路已死并重开端口")
     args = parser.parse_args()
 
     plan = load_plan(args.plan, args.send)
     sink = open(args.log, "w", encoding="utf-8") if args.log else None
 
-    ser = serial.Serial()
-    ser.port = args.port
-    ser.baudrate = args.baud
-    ser.timeout = 0.05
-    ser.dtr = False
-    ser.rts = False
-    ser.open()
+    ser = open_port(args.port, args.baud)
 
     if args.reset:
         hard_reset(ser)
         ser.reset_input_buffer()
 
     started = time.time()
+    last_data = started
     pending = list(plan)
     echo_next = 0
     line_buffer = ""
-    stats = {"lines": 0, "interesting": 0}
+    stats = {"lines": 0, "interesting": 0, "drops": 0}
 
     try:
         while True:
@@ -112,11 +136,39 @@ def main() -> int:
                 if sink:
                     sink.write(stamp + "\n")
                     sink.flush()
-                ser.write((command + "\r\n").encode())
+                try:
+                    ser.write((command + "\r\n").encode())
+                except (serial.SerialException, OSError):
+                    stats["drops"] += 1
+                    print(f"[{now:6.1f}s] !!! 写命令时端口掉了，重开", flush=True)
+                    ser.close()
+                    ser = reopen(args.port, args.baud)
+                    ser.write((command + "\r\n").encode())
 
-            chunk = ser.read(4096)
-            if not chunk:
+            try:
+                chunk = ser.read(4096)
+            except (serial.SerialException, OSError) as error:
+                stats["drops"] += 1
+                print(f"[{now:6.1f}s] !!! 读串口失败（{error}），重开端口", flush=True)
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                ser = reopen(args.port, args.baud)
                 continue
+            if not chunk:
+                if time.time() - last_data > args.stall:
+                    stats["drops"] += 1
+                    print(f"[{now:6.1f}s] !!! 连续 {args.stall:.0f}s 没有任何字节，重开端口",
+                          flush=True)
+                    try:
+                        ser.close()
+                    except Exception:
+                        pass
+                    ser = reopen(args.port, args.baud)
+                    last_data = time.time()
+                continue
+            last_data = time.time()
             text = decode(chunk)
             if sink:
                 sink.write(text)
@@ -143,7 +195,7 @@ def main() -> int:
 
     print(
         f"--- 结束：{args.seconds:.0f}s，读到 {stats['lines']} 行，"
-        f"其中关键行 {stats['interesting']}",
+        f"其中关键行 {stats['interesting']}，端口掉线 {stats['drops']} 次",
         flush=True,
     )
     return 0
