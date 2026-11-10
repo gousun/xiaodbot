@@ -63,3 +63,17 @@ CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=16
 # Concurrent receive waits must not hold up status/ACK transmissions.
 CONFIG_ESP_WS_CLIENT_SEPARATE_TX_LOCK=y
 CONFIG_ESP_WS_CLIENT_TX_LOCK_TIMEOUT_MS=4000
+
+# esp_peer 1.5.7 的 dtls_srtp_v6.c 需要 mbedTLS 的 DTLS-SRTP 扩展与 X509 证书写入 API
+# （mbedtls_ssl_conf_dtls_srtp_protection_profiles / mbedtls_x509write_crt_*）。
+# 这些声明只在对应 Kconfig 打开时存在；关掉会退化为隐式声明并在 -Werror 下失败。
+# 项目不使用 WebRTC 的 DTLS-SRTP 业务逻辑，开启仅为满足其编译依赖。
+CONFIG_MBEDTLS_SSL_PROTO_DTLS=y
+CONFIG_MBEDTLS_SSL_DTLS_SRTP=y
+CONFIG_MBEDTLS_X509_CREATE_C=y
+CONFIG_MBEDTLS_X509_CRT_WRITE_C=y
+CONFIG_MBEDTLS_X509_CSR_WRITE_C=y
+
+# TLS 握手缓冲放 PSRAM，避免与音频/摄像头争抢内部 RAM。
+# CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC is not set
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
