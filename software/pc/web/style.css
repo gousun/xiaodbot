@@ -59,3 +59,8 @@
 .cloud-endpoint-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 #cp-status[data-kind="warn"]{color:var(--amber)}
 #cp-status[data-kind="ok"]{color:var(--green)}
+/* 独立运行时的观察态：对话输入框还在原地，但不再接受输入。
+ * 保留位置而不是整块隐藏——突然消失会让用户以为界面坏了。 */
+body[data-run-mode="standalone"] #input-form{opacity:.55}
+body[data-run-mode="standalone"] #text-input{cursor:not-allowed}
+body[data-run-mode="standalone"] #chat-panel .panel-head p::after{content:" · 观察中";color:var(--amber)}

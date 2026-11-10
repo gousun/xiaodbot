@@ -103,6 +103,10 @@ void device_control_on_ws_connected(void);
 void device_control_on_ws_disconnected(void);
 void device_control_local_stop(bool estop);
 esp_err_t device_control_submit(const device_command_t *command);
+/* 独立模式下由设备自己发起的动作：没有 PC 的 session/seq 握手，
+ * seq 本地单调推进，其余安全闸门与 PC 路径完全一致。
+ * action->turn_id 必须每次唯一（复用会被当成重复动作拒掉）。 */
+esp_err_t device_control_submit_local_action(device_action_t *action);
 bool device_control_set_diagnostics_active(bool active);
 bool device_control_set_voice_capture_active(bool active);
 bool device_control_camera_exclusive_active(void);

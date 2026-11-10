@@ -27,6 +27,15 @@
 #include "device_config.h"
 #include "run_mode.h"
 #include "ble_provision.h"
+#include "cloud_asr.h"
+#include "cloud_action.h"
+#include "cloud_http.h"
+#include "cloud_llm.h"
+#include "cloud_prompt.h"
+#include "cloud_session.h"
+#include "cloud_time.h"
+#include "cloud_tts.h"
+#include "cloud_vision.h"
 #include "network_service.h"
 #include "pwm_test.h"
 #include "voice_service.h"
@@ -857,11 +866,125 @@ static void print_help(void)
         printf("BOOT_BUSY display_initialization_in_progress\n");
         return;
     }
-    printf("COMMANDS: help | netcfg <base64-json> | net status | mode [pc|standalone] | cloud [status] | i2c | status | tone | sound | record | loop | codecprobe | selfloop | adcprobe | adcreset | play | dump | led | breathe | servo 0..5 | servo sweep 0..5 | motor 1..2 | hold 1|2|both | screen [test|info|clear|white|compat|status] | camera [probe|info|capture|dump|off] | stop [motion]\n");
+    printf("COMMANDS: help | netcfg <base64-json> | net status | mode [pc|standalone] | cloud [status|time|net|session|prompt|action] | cloud tts <text> | cloud asr <ms> | cloud llm <text> | cloud say <text> | cloud shot | i2c | status | tone | sound | record | loop | codecprobe | selfloop | adcprobe | adcreset | play | dump | led | breathe | servo 0..5 | servo sweep 0..5 | motor 1..2 | hold 1|2|both | screen [test|info|clear|white|compat|status] | camera [probe|info|capture|dump|off] | stop [motion]\n");
+}
+
+/* 云端自检放在独立任务里跑：TLS 握手要几 KB 栈，而且一次 TTS 会占用
+ * 数秒串口。放在 app_main 上会把控制台卡死，也容易踩到 6KB 主任务栈。 */
+typedef struct {
+    uint8_t kind; /* 0 = asr，1 = tts，2 = 一轮完整对话（跳过录音），3 = 单次 LLM */
+    uint32_t duration_ms;
+    char text[CLOUD_TTS_MAX_TEXT + 1];
+} cloud_selftest_job_t;
+
+static const char *cloud_selftest_kind_name(uint8_t kind)
+{
+    switch (kind) {
+    case 0: return "asr";
+    case 1: return "tts";
+    case 2: return "say";
+    case 3: return "llm";
+    default: return "unknown";
+    }
+}
+
+static void cloud_selftest_task(void *argument)
+{
+    cloud_selftest_job_t *job = (cloud_selftest_job_t *)argument;
+    switch (job->kind) {
+    case 0:
+        cloud_asr_selftest(job->duration_ms);
+        break;
+    case 1:
+        cloud_tts_selftest(job->text);
+        break;
+    case 2: {
+        const esp_err_t err = cloud_session_say(job->text);
+        if (err != ESP_OK) printf("CLOUD_SAY ok=0 error=%s\n", esp_err_to_name(err));
+        break;
+    }
+    default:
+        cloud_llm_selftest(job->text);
+        break;
+    }
+    free(job);
+    vTaskDelete(NULL);
+}
+
+static void cloud_selftest_start(uint8_t kind, uint32_t duration_ms, const char *text)
+{
+    if (cloud_http_busy()) {
+        printf("CLOUD_SELFTEST rejected=cloud_busy\n");
+        return;
+    }
+    cloud_selftest_job_t *job = calloc(1, sizeof(*job));
+    if (job == NULL) {
+        printf("CLOUD_SELFTEST error=no_memory\n");
+        return;
+    }
+    job->kind = kind;
+    job->duration_ms = duration_ms;
+    if (text != NULL) {
+        size_t length = strlen(text);
+        if (length > CLOUD_TTS_MAX_TEXT) length = CLOUD_TTS_MAX_TEXT;
+        memcpy(job->text, text, length);
+        job->text[length] = '\0';
+    }
+    /* 8192：TLS 握手 + cJSON + snprintf 的历史峰值约 6KB，留 25% 余量。 */
+    if (xTaskCreate(cloud_selftest_task, "cloud_selftest", 8192, job, 4, NULL) != pdPASS) {
+        free(job);
+        printf("CLOUD_SELFTEST error=task_failed\n");
+        return;
+    }
+    printf("CLOUD_SELFTEST started kind=%s\n", cloud_selftest_kind_name(kind));
+}
+
+/* run_mode 监听器：决定独立模式的会话循环要不要跑。
+ * 回调可能来自 WS 任务或串口任务，这里只翻一个原子标志，不做任何阻塞动作。 */
+static void on_run_mode_changed(device_run_mode_t from, device_run_mode_t to)
+{
+    (void)from;
+    cloud_session_set_enabled(to == DEVICE_RUN_MODE_STANDALONE);
+    printf("RUN_MODE_APPLIED mode=%s standalone_session=%d\n", run_mode_name(to),
+           to == DEVICE_RUN_MODE_STANDALONE ? 1 : 0);
 }
 
 static void handle_line(char *line)
 {
+    /* `cloud tts <任意文本>` 允许带空格，所以在分词之前单独拦一次：
+     * 通用分词只保留 3 个 token，且会把空格切断。 */
+    if (strncmp(line, "cloud tts ", 10) == 0) {
+        const char *text = line + 10;
+        while (*text == ' ') ++text;
+        cloud_selftest_start(1, 0, text);
+        return;
+    }
+    /* `cloud say <文本>`：跳过录音，直接走 云端对话 + 动作 + 朗读。
+     * 排线、麦克风不在场时也能验证整条独立模式链路。 */
+    if (strncmp(line, "cloud say ", 10) == 0) {
+        const char *text = line + 10;
+        while (*text == ' ') ++text;
+        cloud_selftest_start(2, 0, text);
+        return;
+    }
+    if (strncmp(line, "cloud llm ", 10) == 0) {
+        const char *text = line + 10;
+        while (*text == ' ') ++text;
+        cloud_selftest_start(3, 0, text);
+        return;
+    }
+    if (strcmp(line, "cloud prompt") == 0) {
+        cloud_prompt_report();
+        return;
+    }
+    if (strcmp(line, "cloud action") == 0) {
+        cloud_action_report();
+        return;
+    }
+    if (strcmp(line, "cloud session") == 0) {
+        cloud_session_report();
+        return;
+    }
     char *tokens[3] = {0};
     size_t token_count = 0;
     char *cursor = line;
@@ -925,6 +1048,46 @@ static void handle_line(char *line)
     }
     if (token_count == 2 && strcmp(tokens[0], "cloud") == 0 && strcmp(tokens[1], "status") == 0) {
         device_config_report();
+        return;
+    }
+    if (token_count == 2 && strcmp(tokens[0], "cloud") == 0 && strcmp(tokens[1], "time") == 0) {
+        cloud_time_report();
+        return;
+    }
+    if (token_count == 2 && strcmp(tokens[0], "cloud") == 0 && strcmp(tokens[1], "net") == 0) {
+        cloud_http_report();
+        cloud_asr_report();
+        cloud_tts_report();
+        cloud_llm_report();
+        cloud_vision_report();
+        return;
+    }
+    /* `cloud shot`：只抓一张图，不上传。独立模式最常坏的两处是摄像头和 TLS，
+     * 分开测才能一眼看出是哪一头的问题。 */
+    if (token_count == 2 && strcmp(tokens[0], "cloud") == 0 && strcmp(tokens[1], "shot") == 0) {
+        cloud_vision_frame_t frame;
+        const esp_err_t vision_err = cloud_vision_capture(&frame, CLOUD_VISION_TIMEOUT_MS);
+        if (vision_err == ESP_OK) {
+            printf("CLOUD_SHOT ok=1 bytes=%u %ux%u ms=%u\n", (unsigned)frame.length,
+                   (unsigned)frame.width, (unsigned)frame.height, (unsigned)frame.capture_ms);
+        } else {
+            printf("CLOUD_SHOT ok=0 error=%s\n", esp_err_to_name(vision_err));
+        }
+        cloud_vision_release(&frame);
+        return;
+    }
+    if (token_count == 2 && strcmp(tokens[0], "cloud") == 0 && strcmp(tokens[1], "session") == 0) {
+        cloud_session_report();
+        return;
+    }
+    if (token_count == 3 && strcmp(tokens[0], "cloud") == 0 && strcmp(tokens[1], "asr") == 0) {
+        char *end = NULL;
+        const unsigned long duration = strtoul(tokens[2], &end, 10);
+        if (end == tokens[2] || *end != '\0' || duration == 0 || duration > CLOUD_ASR_MAX_MS) {
+            printf("CLOUD_ASR error=invalid_duration expected=1000..%d\n", CLOUD_ASR_MAX_MS);
+            return;
+        }
+        cloud_selftest_start(0, (uint32_t)duration, NULL);
         return;
     }
 
@@ -1118,6 +1281,12 @@ void app_main(void)
     }
     esp_err_t network_err = network_service_start();
     printf("NETWORK_SERVICE_INIT %s\n", esp_err_to_name(network_err));
+    /* 独立模式的会话循环：任务常驻，是否干活由 run_mode 决定。
+     * 先建任务再挂监听器，避免切换回调早于任务创建。 */
+    const esp_err_t session_err = cloud_session_start();
+    printf("CLOUD_SESSION_INIT %s\n", esp_err_to_name(session_err));
+    run_mode_set_listener(on_run_mode_changed);
+    on_run_mode_changed(DEVICE_RUN_MODE_PC, run_mode_get());
     printf("BLE_PROVISION_MANAGER %s\n", esp_err_to_name(ble_provision_start()));
 
     char line[COMMAND_MAX_LENGTH + 1];

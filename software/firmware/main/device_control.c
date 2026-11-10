@@ -676,6 +676,85 @@ esp_err_t device_control_on_ready(const char *session_id, uint32_t epoch, uint32
     return ESP_OK;
 }
 
+/* 动作的入场检查与提交。PC 命令和独立模式共用这一段：
+ * session/seq 闸门留在 device_control_submit() 里（那是链路层的契约），
+ * 这里只回答“这个动作合不合法、现在能不能动”。调用方必须已持有 s_state_mutex。 */
+static esp_err_t action_begin_locked(const device_action_t *action, uint32_t seq,
+                                     const char *command_id, uint32_t epoch)
+{
+    if (action == NULL || command_id == NULL) return ESP_ERR_INVALID_ARG;
+    if (!s_mode_confirmed || s_state.manual_mode || !s_pwm_ready || s_action_active ||
+        s_action_report_pending ||
+        atomic_load_explicit(&s_stop_pending, memory_order_acquire) ||
+        s_stop_retry_pending || s_global_stop_pending ||
+        action->turn_id[0] == '\0' || action->frame_count == 0 ||
+        action->frame_count > DEVICE_ACTION_MAX_FRAMES ||
+        action->duration_ms == 0 || action->duration_ms > 10000 ||
+        (action->joint_mask & (uint8_t)~((1U << DEVICE_JOINT_COUNT) - 1U)) != 0 ||
+        action->ttl_ms == 0 || action->ttl_ms > 30000 ||
+        strcmp(action->turn_id, s_last_turn_id) == 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    bool valid = !action->hold_head || action->joint_mask == HEAD_LIFT_MASK;
+    uint32_t previous_t = 0;
+    for (unsigned frame = 0; frame < action->frame_count; ++frame) {
+        const device_action_frame_t *key = &action->frames[frame];
+        if (action->hold_head && (fabsf(key->linear) > 0.001f || fabsf(key->turn) > 0.001f ||
+            key->joints[HEAD_LIFT_INDEX] < 60.0f || key->joints[HEAD_LIFT_INDEX] > 120.0f)) {
+            valid = false;
+            break;
+        }
+        if (key->t_ms > action->duration_ms || (frame > 0 && key->t_ms <= previous_t) ||
+            !finite_control(key->linear) || !finite_control(key->turn)) {
+            valid = false;
+            break;
+        }
+        previous_t = key->t_ms;
+        for (unsigned joint = 0; joint < DEVICE_JOINT_COUNT; ++joint) {
+            if (!isfinite(key->joints[joint]) || key->joints[joint] < 0.0f ||
+                key->joints[joint] > 180.0f) valid = false;
+        }
+        if (!valid) break;
+    }
+    if (!valid) return ESP_ERR_INVALID_ARG;
+
+    s_state.last_seq = seq;
+    s_action = *action;
+    if ((action->joint_mask & HEAD_LIFT_MASK) != 0) s_state.head_hold_active = false;
+    s_action_started_us = esp_timer_get_time();
+    s_action_expires_us = s_action_started_us + (int64_t)action->ttl_ms * 1000;
+    s_action_active = true;
+    memcpy(s_action_command_id, command_id, sizeof(s_action_command_id));
+    s_action_command_id[sizeof(s_action_command_id) - 1] = '\0';
+    s_action_seq = seq;
+    s_action_epoch = epoch;
+    s_state.action_active = true;
+    snprintf(s_state.action_turn_id, sizeof(s_state.action_turn_id), "%s", action->turn_id);
+    snprintf(s_state.action_status, sizeof(s_state.action_status), "running");
+    s_state.action_error[0] = '\0';
+    s_state.last_error[0] = '\0';
+    action_set_joint_targets_locked(action->joint_mask, action->frames[0].joints);
+    s_state.linear = action->frames[0].linear;
+    s_state.turn = action->frames[0].turn;
+    snprintf(s_last_turn_id, sizeof(s_last_turn_id), "%s", action->turn_id);
+    atomic_fetch_add_explicit(&s_motion_generation, 1, memory_order_acq_rel);
+    return ESP_OK;
+}
+
+esp_err_t device_control_submit_local_action(device_action_t *action)
+{
+    if (action == NULL) return ESP_ERR_INVALID_ARG;
+    if (s_state_mutex == NULL || xSemaphoreTake(s_state_mutex, pdMS_TO_TICKS(50)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    /* 独立模式没有 PC 的 session 握手，seq 由本地单调推进；
+     * 但手动模式、急停、诊断、OTA、动作占用这些安全闸门一个都不放宽。 */
+    const esp_err_t err = action_begin_locked(action, s_state.last_seq + 1, action->turn_id,
+                                              s_state.epoch);
+    xSemaphoreGive(s_state_mutex);
+    return err;
+}
+
 esp_err_t device_control_submit(const device_command_t *command)
 {
     if (command == NULL || command->command_id[0] == '\0') return ESP_ERR_INVALID_ARG;
@@ -702,10 +781,17 @@ esp_err_t device_control_submit(const device_command_t *command)
     } else if (command->op != DEVICE_OP_STOP && command->op != DEVICE_OP_EYES &&
                atomic_load_explicit(&s_readonly_status_active, memory_order_acquire)) {
         err = ESP_ERR_NOT_FINISHED;
-    } else if (command->op != DEVICE_OP_STOP && command->op != DEVICE_OP_ACTION && command->op != DEVICE_OP_EYES &&
+    } else if (command->op != DEVICE_OP_STOP && command->op != DEVICE_OP_EYES &&
                atomic_load_explicit(&s_voice_playback_active, memory_order_acquire)) {
         /* Playback shares only validated AI motion; manual/mode changes wait. */
         err = ESP_ERR_NOT_FINISHED;
+    } else if (run_mode_get() == DEVICE_RUN_MODE_STANDALONE &&
+               (command->op == DEVICE_OP_MANUAL || command->op == DEVICE_OP_ACTION)) {
+        /* 独立模式下装置的动作所有权归云端会话。PC 此时只能观察：
+         * 放开手控和 action，两边会在同一个关节上互相覆盖，
+         * 表现出来的就是“抽风”——现场最难解释的故障形态。
+         * stop 永远放行，急停不能被模式拦住。 */
+        err = ESP_ERR_NOT_SUPPORTED;
     } else if (command->op == DEVICE_OP_MODE) {
         if (command->epoch < s_state.epoch) {
             err = ESP_ERR_INVALID_STATE;
@@ -821,64 +907,8 @@ esp_err_t device_control_submit(const device_command_t *command)
             }
         }
     } else if (command->op == DEVICE_OP_ACTION) {
-        const device_action_t *action = &command->action;
-        if (!s_mode_confirmed || s_state.manual_mode || !s_pwm_ready || s_action_active ||
-            s_action_report_pending ||
-            atomic_load_explicit(&s_stop_pending, memory_order_acquire) ||
-            s_stop_retry_pending || s_global_stop_pending ||
-            action->turn_id[0] == '\0' || action->frame_count == 0 ||
-            action->frame_count > DEVICE_ACTION_MAX_FRAMES ||
-            action->duration_ms == 0 || action->duration_ms > 10000 ||
-            (action->joint_mask & (uint8_t)~((1U << DEVICE_JOINT_COUNT) - 1U)) != 0 ||
-            action->ttl_ms == 0 || action->ttl_ms > 30000 ||
-            strcmp(action->turn_id, s_last_turn_id) == 0) {
-            err = ESP_ERR_INVALID_STATE;
-        } else {
-            bool valid = !action->hold_head || action->joint_mask == HEAD_LIFT_MASK;
-            uint32_t previous_t = 0;
-            for (unsigned frame = 0; frame < action->frame_count; ++frame) {
-                const device_action_frame_t *key = &action->frames[frame];
-                if (action->hold_head && (fabsf(key->linear) > 0.001f || fabsf(key->turn) > 0.001f ||
-                    key->joints[HEAD_LIFT_INDEX] < 60.0f || key->joints[HEAD_LIFT_INDEX] > 120.0f)) {
-                    valid = false;
-                    break;
-                }
-                if (key->t_ms > action->duration_ms || (frame > 0 && key->t_ms <= previous_t) ||
-                    !finite_control(key->linear) || !finite_control(key->turn)) {
-                    valid = false;
-                    break;
-                }
-                previous_t = key->t_ms;
-                for (unsigned joint = 0; joint < DEVICE_JOINT_COUNT; ++joint) {
-                    if (!isfinite(key->joints[joint]) || key->joints[joint] < 0.0f ||
-                        key->joints[joint] > 180.0f) valid = false;
-                }
-                if (!valid) break;
-            }
-            if (!valid) {
-                err = ESP_ERR_INVALID_ARG;
-            } else {
-                s_state.last_seq = command->seq;
-                s_action = *action;
-                if ((action->joint_mask & HEAD_LIFT_MASK) != 0) s_state.head_hold_active = false;
-                s_action_started_us = esp_timer_get_time();
-                s_action_expires_us = s_action_started_us + (int64_t)action->ttl_ms * 1000;
-                s_action_active = true;
-                memcpy(s_action_command_id, command->command_id, sizeof(s_action_command_id));
-                s_action_seq = command->seq;
-                s_action_epoch = command->epoch;
-                s_state.action_active = true;
-                snprintf(s_state.action_turn_id, sizeof(s_state.action_turn_id), "%s", action->turn_id);
-                snprintf(s_state.action_status, sizeof(s_state.action_status), "running");
-                s_state.action_error[0] = '\0';
-                s_state.last_error[0] = '\0';
-                action_set_joint_targets_locked(action->joint_mask, action->frames[0].joints);
-                s_state.linear = action->frames[0].linear;
-                s_state.turn = action->frames[0].turn;
-                snprintf(s_last_turn_id, sizeof(s_last_turn_id), "%s", action->turn_id);
-                atomic_fetch_add_explicit(&s_motion_generation, 1, memory_order_acq_rel);
-            }
-        }
+        err = action_begin_locked(&command->action, command->seq, command->command_id,
+                                  command->epoch);
     } else {
         err = ESP_ERR_INVALID_ARG;
     }

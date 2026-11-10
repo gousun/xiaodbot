@@ -31,6 +31,7 @@
 #include "device_config.h"
 #include "ble_provision.h"
 #include "ble_iot.h"
+#include "cloud_time.h"
 #include "nvs.h"
 #include "run_mode.h"
 #include "voice_service.h"
@@ -719,6 +720,38 @@ static esp_err_t parse_command(const cJSON *root, device_command_t *command)
     return ESP_OK;
 }
 
+/* `op="persona"` 单独处理，不进 device_command_t。
+ * 原因是这个结构体按值在 WS 任务栈上传递，人设最长 4KB，塞进去等于每条命令
+ * 都多拷一次 4KB；而人设是幂等状态，也不需要走动作那套 seq/epoch 严格闸门。
+ * 仍然校验 session：否则同一局域网里任何连上来的客户端都能改掉机器人人格。 */
+static void apply_persona_command(const cJSON *root)
+{
+    const cJSON *session = cJSON_GetObjectItemCaseSensitive(root, "session_id");
+    const cJSON *command_id = cJSON_GetObjectItemCaseSensitive(root, "command_id");
+    const cJSON *payload = cJSON_GetObjectItemCaseSensitive(root, "payload");
+    uint32_t seq = 0;
+    uint32_t epoch = 0;
+    esp_err_t err = ESP_OK;
+    if (!cJSON_IsString(session) || s_ready_session[0] == '\0' ||
+        strcmp(session->valuestring, s_ready_session) != 0 ||
+        !cJSON_IsString(command_id) || !valid_id(command_id->valuestring, DEVICE_COMMAND_ID_MAX) ||
+        !cJSON_IsObject(payload) || !get_u32(root, "seq", &seq) || !get_u32(root, "epoch", &epoch)) {
+        err = ESP_ERR_INVALID_ARG;
+    } else {
+        const cJSON *text = cJSON_GetObjectItemCaseSensitive(payload, "text");
+        if (!cJSON_IsString(text) || text->valuestring == NULL || text->valuestring[0] == '\0') {
+            err = ESP_ERR_INVALID_ARG;
+        } else if (strlen(text->valuestring) >= DEVICE_CONFIG_PERSONA_MAX) {
+            err = ESP_ERR_INVALID_SIZE;
+        } else {
+            err = device_config_persona_write(text->valuestring, strlen(text->valuestring));
+        }
+    }
+    if (cJSON_IsString(command_id)) queue_ack(command_id->valuestring, seq, epoch, err);
+    ESP_LOGI(TAG, "WS_PERSONA %s bytes=%u", esp_err_to_name(err),
+             (unsigned)device_config_persona_bytes());
+}
+
 static void handle_json_message(const char *message, size_t length, int64_t rx_us)
 {
     cJSON *root = json_text_within_depth(message, length, 16) ?
@@ -806,6 +839,12 @@ static void handle_json_message(const char *message, size_t length, int64_t rx_u
         if(cJSON_IsString(session)&&network_service_camera_rtc_session_matches(session->valuestring))
             ble_iot_result(cJSON_GetObjectItemCaseSensitive(root,"reply"));
     } else if (strcmp(type->valuestring, "device.command") == 0) {
+        const cJSON *persona_op = cJSON_GetObjectItemCaseSensitive(root, "op");
+        if (cJSON_IsString(persona_op) && strcmp(persona_op->valuestring, "persona") == 0) {
+            apply_persona_command(root);
+            cJSON_Delete(root);
+            return;
+        }
         device_command_t command;
         esp_err_t err = parse_command(root, &command);
         if (err == ESP_OK && command.op == DEVICE_OP_MANUAL) {
@@ -861,7 +900,7 @@ static void ws_event_handler(void *handler_args, esp_event_base_t base,
         device_control_on_ws_connected();
         char hello[576];
         const int hello_len = snprintf(hello, sizeof(hello),
-                 "{\"type\":\"hello\",\"proto\":1,\"device_id\":\"%s\",\"boot_id\":\"%s\",\"sample_rate\":%d,\"channels\":1,\"format\":\"pcm_s16le\",\"audio_pcm\":false,\"capabilities\":[\"manual\",\"action\",\"debug_display\",\"eyes_v1\",\"ota\",\"voice\",\"auto_capture\",\"ble_provision_v1\",\"ble_iot_v1\",\"run_mode_v1\",\"cloud_config_v1\"%s%s%s]}",
+                 "{\"type\":\"hello\",\"proto\":1,\"device_id\":\"%s\",\"boot_id\":\"%s\",\"sample_rate\":%d,\"channels\":1,\"format\":\"pcm_s16le\",\"audio_pcm\":false,\"capabilities\":[\"manual\",\"action\",\"debug_display\",\"eyes_v1\",\"ota\",\"voice\",\"auto_capture\",\"ble_provision_v1\",\"ble_iot_v1\",\"run_mode_v1\",\"cloud_config_v1\",\"persona_v1\"%s%s%s]}",
                  DEVICE_ID, s_boot_id, AUDIO_SAMPLE_RATE,
                  wake_service_ready() ? ",\"wake_word\"" : "",
                  camera_preview_available() ? ",\"camera\",\"camera_audio_concurrent\"" : "",
@@ -1014,6 +1053,9 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         s_wifi_retry_ms = 1000;
         s_next_wifi_retry_us = 0;
         ESP_LOGI(TAG, "WIFI_GOT_IP ip=%s", s_ip);
+        /* 有 IP 才谈得上 DNS 与 TLS。SNTP 在这里启动是唯一正确的时机：
+         * 早了没有出网路由，晚了 HTTPS 会因为证书“尚未生效”而失败。 */
+        cloud_time_start();
         esp_err_t err = start_ws_client();
         if (err != ESP_OK) ESP_LOGE(TAG, "WS_INIT error=%s", esp_err_to_name(err));
     }
@@ -1446,6 +1488,15 @@ void network_service_status(void)
 
 bool network_service_voice_wake_allowed(void)
 {
+    /* 独立模式没有 PC，也就没有 session_ready 和 WS 连接——但唤醒词必须照常进
+     * 云端会话，否则整套流程起不来。这里只保留本地安全条件：手动模式、
+     * 动作 arm、诊断、OTA 仍然阻止唤醒，因为它们会和麦克风/算力抢资源。 */
+    if (run_mode_get() == DEVICE_RUN_MODE_STANDALONE) {
+        device_control_status_t standalone_status;
+        device_control_get_status(&standalone_status);
+        return !standalone_status.manual_mode && !standalone_status.armed &&
+               !device_control_diagnostics_is_active() && !device_control_ota_is_active();
+    }
     if (!s_ws_connected || s_ws == NULL || !esp_websocket_client_is_connected(s_ws)) return false;
     device_control_status_t status;
     device_control_get_status(&status);

@@ -6,6 +6,27 @@
  const buttons={pc:document.getElementById('run-mode-pc'),standalone:document.getElementById('run-mode-standalone')};
  const labels={pc:'依赖 PC',standalone:'独立运行'};
  let current=null,busy=false;
+ // 独立模式 = 观察态。设备自己把一轮对话走完，电脑再发消息只会插进两条并行
+ // 的动作流里，关节互相覆盖。这里不是“建议禁用”，而是在捕获阶段直接拦掉提交。
+ function applyObserveMode(mode){
+  const observe=mode==='standalone';
+  document.body.dataset.runMode=mode==='pc'||observe?mode:'unknown';
+  const input=document.getElementById('text-input');
+  if(input){
+   input.disabled=observe;
+   if(observe)input.placeholder='独立运行中：对话由设备自己完成，电脑只观察';
+   else if((input.placeholder||'').startsWith('独立运行中'))input.placeholder='输入消息，回车发送';
+  }
+ }
+ const form=document.getElementById('input-form');
+ if(form){
+  form.addEventListener('submit',(event)=>{
+   if(document.body.dataset.runMode!=='standalone')return;
+   event.preventDefault();
+   event.stopImmediatePropagation();
+   if(note)note.textContent='独立运行中，电脑不再下发对话；切回“依赖 PC”后才能在这里说话。';
+  },true);
+ }
  // 设备是模式的唯一权威。这里只做展示与转发，断连时宁可显示“未知”，
  // 也不缓存一个可能和设备不一致的模式（否则按钮会撒谎）。
  function render(data){
@@ -14,6 +35,7 @@
   badge.dataset.runMode=known?current:'unknown';
   badge.textContent='模式 · '+(known?labels[current]:'未知');
   state.textContent=known?labels[current]:'未知';
+  applyObserveMode(known?current:null);
   const usable=Boolean(data.connected)&&!busy;
   for(const [mode,button] of Object.entries(buttons)){
    button.disabled=!usable;
@@ -24,8 +46,10 @@
  function describe(data){
   if(!data.connected)return '设备未连接：模式以设备当前状态为准，连上后才能切换。';
   // 指纹由设备上报，控制台不回显密钥，只能靠它判断“要不要重新下发”。
-  const drift=Boolean(data.console_fingerprint&&data.device_fingerprint&&
-   data.console_fingerprint!==data.device_fingerprint);
+  // 键名必须与 GET /api/device/run-mode 的字段一致（cloud_fingerprint），
+  // 写成 device_fingerprint 会让漂移检测永远为 false，等于悄悄失效。
+  const drift=Boolean(data.console_fingerprint&&data.cloud_fingerprint&&
+   data.console_fingerprint!==data.cloud_fingerprint);
   if(data.run_mode==='standalone')return data.cloud_ready===false
    ?'设备已切到独立运行，但还没配云端凭据（ASR/对话/TTS），现在叫醒它不会有回复。'
    :(drift?'设备正在独立运行，但设备上的凭据与“设置”页不同，下次切换会自动下发。'
@@ -48,11 +72,19 @@
    busy=true;for(const item of Object.values(buttons))item.disabled=true;
    note.textContent='正在切换…';
    try{const data=await request({mode});render(data);
-    note.textContent=data.cloud_unsupported
-     ?'设备已切换，但固件不支持凭据下发，需要先升级固件才能在独立模式下对话。'
-     :data.cloud_synced
-      ?'已下发切换请求，并同时把云端凭据更新到设备，等待设备确认…'
-      :'已下发切换请求，等待设备确认…';}
+    const persona=data.persona||{};
+    // 人设是独立模式的“灵魂”：没同步下去，机器人会用兜底人格说话，
+    // 而这种偏差在演示现场很难当场发现，所以必须显式说出来。
+    const personaNote=persona.pushed
+     ?(persona.truncated
+       ?` 人设已同步到设备（超过 ${persona.bytes} 字节的部分被截断，设备 prompt 只带前一段）。`
+       :' 人设已同步到设备。')
+     :(persona.error?` 人设同步失败：${persona.error}。`:'');
+    let base;
+    if(data.cloud_unsupported)base='设备已切换，但固件不支持凭据下发，需要先升级固件才能在独立模式下对话。';
+    else if(data.cloud_synced)base='已下发切换请求，并同时把云端凭据更新到设备，等待设备确认…';
+    else base='已下发切换请求，等待设备确认…';
+    note.textContent=mode==='standalone'?base+personaNote:base;}
    catch(error){note.textContent=error.message==='firmware_too_old'
     ?'设备固件还不支持独立模式，请先升级固件。'
     :error.message==='cloud_not_configured'

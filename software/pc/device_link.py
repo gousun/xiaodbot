@@ -21,6 +21,9 @@ JOINTS = frozenset({"left_arm_lift", "left_arm_abduct", "right_arm_lift",
 AI_REVERSED_JOINTS = JOINTS
 ACTION_BUSY_RETRY_WINDOW_SEC = 15.0
 ACTION_VOICE_PLAYBACK_MAX_SEC = 120.0
+# 与固件 cloud_prompt.h 的 CLOUD_PROMPT_PERSONA_MAX 保持一致。
+# 改这里必须同时改那里，否则设备侧会静默截断，控制台却报告“已同步”。
+DEVICE_PERSONA_MAX_BYTES = 3000
 _U32_MAX = 0xFFFFFFFF
 _WS_ERROR_KINDS = {
     "ConnectionClosedError": "connection_closed",
@@ -980,6 +983,45 @@ class DeviceLink:
                 if not self._queue_command("cloud_config", {"config": config}):
                     raise RuntimeError("command queue is unavailable")
         return self.status()
+
+    def push_persona(self, text: str) -> dict:
+        """Copy the console persona onto the device's NVS.
+
+        Standalone turns have no PC to supply the system prompt, so the persona
+        has to live on the board. It is idempotent state rather than motion, so
+        it travels as its own op and skips the seq/epoch gating.
+
+        The device only keeps a prefix: its prompt budget is
+        ``CLOUD_PROMPT_PERSONA_MAX`` bytes. Truncation happens here on a UTF-8
+        boundary and is reported back, so the console can say so instead of
+        leaving the user wondering why the robot "forgot" half of its设定.
+        """
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("persona text is empty")
+        encoded = text.encode("utf-8")
+        limit = DEVICE_PERSONA_MAX_BYTES
+        truncated = len(encoded) > limit
+        if truncated:
+            # 回退到完整字符边界：半个汉字写进 NVS，接出来就是乱码。
+            cut = limit
+            while cut > 0 and (encoded[cut] & 0xC0) == 0x80:
+                cut -= 1
+            encoded = encoded[:cut]
+        with self._mode_lock:
+            with self._lock:
+                if self._provisioning or self._ota_maintenance:
+                    raise RuntimeError("device maintenance is in progress")
+                if not self._device.get("connected") or not self._device.get("session_id"):
+                    raise RuntimeError("device is not connected")
+                if "persona_v1" not in (self._device.get("capabilities") or []):
+                    raise RuntimeError("firmware does not accept persona")
+                if not self._queue_command("persona",
+                                           {"text": encoded.decode("utf-8", "ignore")}):
+                    raise RuntimeError("command queue is unavailable")
+        status = self.status()
+        status["persona_bytes"] = len(encoded)
+        status["persona_truncated"] = truncated
+        return status
 
     def control(self, payload: dict) -> dict:
         with self._control_lock():

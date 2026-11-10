@@ -1,4 +1,4 @@
-# 编译主固件。绕开 ESP-IDF 的 export.ps1：
+﻿# 编译主固件。绕开 ESP-IDF 的 export.ps1：
 # 该脚本会校验全部工具，缺 xtensa-esp-elf-gdb / riscv32-esp-elf / openocd / ccache
 # 时整体失败，但编译本身只需要 gcc + cmake + ninja + python。
 #
@@ -49,7 +49,13 @@ $env:IDF_TOOLS_PATH = Split-Path $ToolsPath -Parent
 $env:IDF_PYTHON_ENV_PATH = $pyRoot
 # idf.py 从 IDF_PATH/version.txt 读版本，但 -B 全量配置路径下仍会取该环境变量；
 # 缺它会报 "expected string or bytes-like object, got 'NoneType'"。
-$env:ESP_IDF_VERSION = (Get-Content (Join-Path $IdfPath "version.txt") -Raw).Trim()
+# 注意：从 zip 展开的 IDF 源码树里没有 version.txt，必须给兜底值。
+$versionFile = Join-Path $IdfPath "version.txt"
+if (Test-Path $versionFile) {
+    $env:ESP_IDF_VERSION = (Get-Content $versionFile -Raw).Trim()
+} else {
+    $env:ESP_IDF_VERSION = "6.1.0"
+}
 $env:ESP_ROM_ELF_DIR = $RomElfDir
 
 Write-Output "gcc   : $gccBin"

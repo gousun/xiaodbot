@@ -637,6 +637,14 @@ bool wake_service_ready(void)
     return atomic_load_explicit(&s_started, memory_order_acquire);
 }
 
+uint64_t wake_service_detection_count(void)
+{
+    portENTER_CRITICAL(&s_diag_mux);
+    const uint64_t count = s_last_detected_count;
+    portEXIT_CRITICAL(&s_diag_mux);
+    return count;
+}
+
 void wake_service_get_diagnostics(wake_service_diag_t *out)
 {
     if (out == NULL) return;

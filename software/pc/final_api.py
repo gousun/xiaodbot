@@ -134,11 +134,32 @@ class FinalApiRouter:
                 return 400,{'ok':False,'error':'invalid_mode'}
             except RuntimeError as exc:
                 return 409,{'ok':False,'error':str(exc)}
+            # 人设跟着模式一起下去：独立模式没有 PC 供 prompt，人设必须落在板上。
+            # 推送失败不回滚模式——能对话但语气不对，比切不回去要好。
+            persona_state={'pushed':False,'bytes':0,'truncated':False,'error':None}
+            if mode=='standalone':
+                provider=ctx.get('persona')
+                text=None
+                if provider is not None:
+                    try:
+                        text=provider.snapshot().text
+                    except Exception:
+                        text=None
+                if text:
+                    try:
+                        pushed=link.push_persona(text)
+                        persona_state={'pushed':True,
+                                       'bytes':int(pushed.get('persona_bytes') or 0),
+                                       'truncated':bool(pushed.get('persona_truncated')),
+                                       'error':None}
+                    except (ValueError,RuntimeError) as exc:
+                        persona_state['error']=str(exc)
             device=status.get('device') or {}
             return 200,{'ok':True,'requested':mode,'run_mode':device.get('run_mode'),
                         'cloud_ready':device.get('cloud_ready'),
                         'cloud_synced':bool(status.get('cloud_synced')),
                         'cloud_unsupported':bool(status.get('cloud_unsupported')),
+                        'persona':persona_state,
                         'connected':bool(device.get('connected'))}
         if path=='/api/device/cloud-endpoint/suggest' and method=='GET':
             cloud=ctx.get('cloud_endpoint')

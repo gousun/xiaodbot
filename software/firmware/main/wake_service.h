@@ -50,6 +50,10 @@ typedef struct {
 esp_err_t wake_service_start(void);
 bool wake_service_ready(void);
 void wake_service_get_diagnostics(wake_service_diag_t *out);
+/* 独立模式用：只取唤醒累计次数。
+ * 不要用 get_diagnostics 轮询——那会把 5s 窗口的均值/峰值一起算一遍，
+ * 10Hz 轮询等于让 CPU 白干。 */
+uint64_t wake_service_detection_count(void);
 void wake_service_suspend(void);
 bool wake_service_prepare_capture(uint8_t *pcm, size_t capacity,
                                   size_t *pcm_bytes, uint32_t *elapsed_ms);
