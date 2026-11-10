@@ -5,6 +5,8 @@
 
 #include "esp_err.h"
 
+#include "device_config.h"
+
 #define DEVICE_SESSION_ID_MAX 63
 #define DEVICE_COMMAND_ID_MAX 63
 #define DEVICE_JOINT_COUNT 6
@@ -37,6 +39,12 @@ typedef enum {
     DEVICE_OP_STOP,
     DEVICE_OP_ACTION,
     DEVICE_OP_EYES,
+    /* 运行模式切换：不碰运动状态机，但同样需要 session/seq/epoch 闸门，
+     * 所以走同一条提交路径，复用同一套 ack。 */
+    DEVICE_OP_RUN_MODE,
+    /* 云端凭据：可单独下发（设置页保存后同步），也可随 run_mode 一起带下来，
+     * 让“切到独立模式”和“设备拿到正确凭据”成为一次原子动作。 */
+    DEVICE_OP_CLOUD_CONFIG,
 } device_op_t;
 
 typedef struct {
@@ -58,6 +66,11 @@ typedef struct {
     device_action_t action;
     uint8_t eye_expression;
     uint32_t eye_duration_ms;
+    uint8_t run_mode; /* device_run_mode_t，仅 DEVICE_OP_RUN_MODE 有效 */
+    /* cloud 只在 cloud_present 为真时有效：DEVICE_OP_CLOUD_CONFIG 必带，
+     * DEVICE_OP_RUN_MODE 视“与设备现有配置是否一致”决定带不带。 */
+    bool cloud_present;
+    device_config_t cloud;
 } device_command_t;
 
 typedef struct {

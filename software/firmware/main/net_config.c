@@ -12,6 +12,17 @@
 #define NETCFG_NAMESPACE "netcfg"
 #define NETCFG_JSON_MAX 700
 
+/* PC 直连用 ws://；经反向代理或未来上 TLS 时用 wss://。
+ * 两种都必须是“scheme + 非空 host”。 */
+static bool ws_url_valid(const char *url)
+{
+    const char *rest;
+    if (strncmp(url, "wss://", 6) == 0) rest = url + 6;
+    else if (strncmp(url, "ws://", 5) == 0) rest = url + 5;
+    else return false;
+    return rest[0] != '\0';
+}
+
 static esp_err_t decode_base64(const char *input, uint8_t *output,
                                size_t output_capacity, size_t *output_length)
 {
@@ -77,7 +88,7 @@ esp_err_t net_config_load(net_config_t *config)
             memchr(config->ssid, 0, sizeof(config->ssid)) == NULL ||
             memchr(config->password, 0, sizeof(config->password)) == NULL ||
             memchr(config->ws_url, 0, sizeof(config->ws_url)) == NULL ||
-            config->ssid[0] == 0 || strncmp(config->ws_url, "ws://", 5) != 0)
+            config->ssid[0] == 0 || !ws_url_valid(config->ws_url))
             return ESP_ERR_INVALID_RESPONSE;
         return ESP_OK;
     }
@@ -151,7 +162,7 @@ esp_err_t net_config_parse_json(const char *json, size_t length, net_config_t *c
         if (valid) memcpy(candidate.ws_url,previous.ws_url,sizeof(candidate.ws_url));
         memset(&previous,0,sizeof(previous));
     }
-    valid = valid && strncmp(candidate.ws_url,"ws://",5) == 0 && strlen(candidate.ws_url) > 5;
+    valid = valid && ws_url_valid(candidate.ws_url);
     cJSON_Delete(root);
     if (!valid) { memset(&candidate,0,sizeof(candidate)); return ESP_ERR_INVALID_ARG; }
     *config = candidate;
@@ -164,7 +175,7 @@ esp_err_t net_config_store(const net_config_t *config)
         memchr(config->ssid,0,sizeof(config->ssid)) == NULL ||
         memchr(config->password,0,sizeof(config->password)) == NULL ||
         memchr(config->ws_url,0,sizeof(config->ws_url)) == NULL ||
-        strncmp(config->ws_url,"ws://",5) != 0) return ESP_ERR_INVALID_ARG;
+        !ws_url_valid(config->ws_url)) return ESP_ERR_INVALID_ARG;
     nvs_handle_t handle;
     esp_err_t err = nvs_open(NETCFG_NAMESPACE,NVS_READWRITE,&handle);
     if (err != ESP_OK) return err;

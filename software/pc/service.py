@@ -401,6 +401,9 @@ class Service:
             self.objects['runtime_settings']=settings
 
         self.objects['device_ota']=_load('device_ota').DeviceOta(link)
+        # 独立模式下设备直连云端，凭据由控制台设置页维护；密钥只落本地文件，
+        # 通过设备状态帧里的指纹判断要不要重新下发。
+        self.objects['cloud_endpoint']=_load('cloud_endpoint').CloudEndpoint()
 
         notification_delivery.controller = self.objects.get("continuous_actions")
         notifications = _load("codex_notifications").CodexNotifications(voice, delivery=notification_delivery, features=features)
@@ -730,7 +733,7 @@ class Service:
             def _handle(self, method: str) -> None:      # noqa: D401
                 parsed = urlsplit(self.path)
                 path = unquote(parsed.path)
-                if path in ('/api/settings','/api/assistant-model','/api/assistant-model/test','/api/service/shutdown','/api/device/ota/check','/api/iot/register','/api/iot/remove','/api/integrations'):
+                if path in ('/api/settings','/api/assistant-model','/api/assistant-model/test','/api/service/shutdown','/api/device/ota/check','/api/iot/register','/api/iot/remove','/api/integrations','/api/device/run-mode','/api/device/cloud-endpoint','/api/device/cloud-endpoint/suggest'):
                     import ipaddress
                     if not ipaddress.ip_address(self.client_address[0]).is_loopback:
                         self.close_connection=True
@@ -844,6 +847,7 @@ class Service:
             "pipeline": self.objects.get("pipeline"),
             "device_link": self.objects.get("link"),
             "device_ota": self.objects.get("device_ota"),
+            "cloud_endpoint": self.objects.get("cloud_endpoint"),
             "iot_devices": self.objects.get("iot_devices"),
             "integration_features": self.objects.get("integration_features"),
             "codex_notifications": self.objects.get("codex_notifications"),

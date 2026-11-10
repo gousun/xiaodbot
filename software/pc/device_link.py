@@ -237,6 +237,9 @@ class DeviceLink:
                 device["eyes"] = dict(self._device["eyes"])
             telemetry = device.get("telemetry") or {}
             device["ip"] = telemetry.get("ip")
+            device["run_mode"] = telemetry.get("run_mode")
+            device["cloud_ready"] = telemetry.get("cloud_ready")
+            device["cloud_fingerprint"] = telemetry.get("cloud_fp")
             device["last_error"] = self._device.get("last_error") or telemetry.get("last_error")
             manual["last_ack"] = device.get("last_ack")
             now = time.monotonic()
@@ -913,6 +916,70 @@ class DeviceLink:
             if voice is not None and not self.status().get("manual", {}).get("enabled"):
                 voice.unblock()
             raise
+
+    def set_run_mode(self, mode: str, *, cloud_config: dict | None = None,
+                     cloud_fingerprint: str | None = None) -> dict:
+        """Switch the device between PC-dependent and standalone operation.
+
+        The device owns the mode; this only relays the intent and lets the
+        status frame confirm it. Refused while a lease/OTA/provisioning holds
+        the device, because either mode change would orphan queued work.
+
+        Entering standalone also carries the cloud credentials when the device
+        reports a different fingerprint than the console settings. Both travel
+        in one command so the device cannot end up "switched over but still
+        holding the old key"; the firmware persists credentials before it
+        applies the mode.
+        """
+        if mode not in ("pc", "standalone"):
+            raise ValueError("invalid run mode")
+        cloud_synced = False
+        cloud_unsupported = False
+        with self._mode_lock:
+            with self._lock:
+                if self._provisioning or self._ota_maintenance:
+                    raise RuntimeError("device maintenance is in progress")
+                if not self._device.get("connected") or not self._device.get("session_id"):
+                    raise RuntimeError("device is not connected")
+                if self._manual.get("enabled") or self._manual.get("armed"):
+                    raise RuntimeError("manual mode is active")
+                payload: dict[str, Any] = {"mode": mode}
+                if mode == "standalone" and cloud_config is not None:
+                    # 旧固件不认识 cloud_config 命令，也不想让它悄悄忽略：
+                    # 直接标记为不支持，由控制台提示升级，而不是假装同步成功。
+                    if "cloud_config_v1" not in (self._device.get("capabilities") or []):
+                        cloud_unsupported = True
+                    else:
+                        device_fp = (self._device.get("telemetry") or {}).get("cloud_fp")
+                        # 设备不回传密钥原文，只能比指纹；拿不到指纹时按“不一致”处理，
+                        # 宁可多写一次 NVS，也不带着旧凭据进独立模式。
+                        if not cloud_fingerprint or device_fp != cloud_fingerprint:
+                            payload["config"] = cloud_config
+                            cloud_synced = True
+                if not self._queue_command("run_mode", payload):
+                    raise RuntimeError("command queue is unavailable")
+        status = self.status()
+        status["cloud_synced"] = cloud_synced
+        status["cloud_unsupported"] = cloud_unsupported
+        return status
+
+    def push_cloud_config(self, config: dict) -> dict:
+        """Send cloud credentials without touching the run mode.
+
+        Used when the console saves new endpoints while the device is already
+        running standalone: the mode does not change, only the key does.
+        """
+        if not isinstance(config, dict) or not config:
+            raise ValueError("invalid cloud config")
+        with self._mode_lock:
+            with self._lock:
+                if self._provisioning or self._ota_maintenance:
+                    raise RuntimeError("device maintenance is in progress")
+                if not self._device.get("connected") or not self._device.get("session_id"):
+                    raise RuntimeError("device is not connected")
+                if not self._queue_command("cloud_config", {"config": config}):
+                    raise RuntimeError("command queue is unavailable")
+        return self.status()
 
     def control(self, payload: dict) -> dict:
         with self._control_lock():
@@ -1689,10 +1756,15 @@ class DeviceLink:
                 # Store bounded known telemetry only; never trust arbitrary device fields.
                 telemetry: dict[str, Any] = {}
                 for key, limit in (("device_id", 80), ("boot_id", 80), ("mode", 16), ("ip", 64),
+                                   ("run_mode", 16),
+                                   ("cloud_fp", 16),
                                    ("last_error", 160), ("action_turn_id", 80),
                                    ("action_status", 32), ("action_error", 160)):
                     value = msg.get(key)
                     if isinstance(value, str): telemetry[key] = value[:limit]
+                # 独立模式是否具备云端凭据：设备只报布尔值，不报任何凭据内容。
+                if isinstance(msg.get("cloud_ready"), bool):
+                    telemetry["cloud_ready"] = msg["cloud_ready"]
                 radio=msg.get("iot_ble")
                 if isinstance(radio,dict):
                     safe={}

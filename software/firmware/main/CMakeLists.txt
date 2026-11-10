@@ -1,5 +1,5 @@
 idf_component_register(SRCS "main.c" "audio_test.c" "voice_service.c" "wake_service.c" "pwm_test.c" "display_test.c" "eye_face.c" "camera_test.c" "camera_preview.c" "camera_signal_probe.c" "rtc_camera_service.c" "rtc_peer_allocator.c"
-                             "net_config.c" "ble_provision.c" "ble_iot.c" "network_service.c" "device_control.c" "ota_service.c"
+                             "net_config.c" "device_config.c" "run_mode.c" "ble_provision.c" "ble_iot.c" "network_service.c" "device_control.c" "ota_service.c"
                        INCLUDE_DIRS "."
                        REQUIRES esp_driver_i2c esp_driver_gpio esp_driver_pcnt esp_driver_i2s
                                 esp_driver_spi esp_lcd esp_lcd_gc9a01

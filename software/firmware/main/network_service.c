@@ -28,9 +28,11 @@
 #include "freertos/task.h"
 #include "hardware_config.h"
 #include "net_config.h"
+#include "device_config.h"
 #include "ble_provision.h"
 #include "ble_iot.h"
 #include "nvs.h"
+#include "run_mode.h"
 #include "voice_service.h"
 #include "wake_service.h"
 #include "task_layout.h"
@@ -601,6 +603,19 @@ static esp_err_t parse_action(const cJSON *payload, device_action_t *action)
     return ESP_OK;
 }
 
+/* 把命令里的 config 子对象交给 device_config 的解析器。
+ * 那里已有一整套长度、扁平度与 https 校验，这里不重复实现，只做一次
+ * 序列化中转（命令信封里有多余键，不能整体当成配置解析）。 */
+static esp_err_t parse_cloud_config_item(const cJSON *item, device_config_t *out)
+{
+    if (!cJSON_IsObject(item)) return ESP_ERR_INVALID_ARG;
+    char *text = cJSON_PrintUnformatted(item);
+    if (text == NULL) return ESP_ERR_NO_MEM;
+    const esp_err_t err = device_config_parse_json(text, strlen(text), out);
+    cJSON_free(text);
+    return err;
+}
+
 static esp_err_t parse_command(const cJSON *root, device_command_t *command)
 {
     memset(command, 0, sizeof(*command));
@@ -676,6 +691,28 @@ static esp_err_t parse_command(const cJSON *root, device_command_t *command)
     } else if (strcmp(op->valuestring, "action") == 0) {
         command->op = DEVICE_OP_ACTION;
         return parse_action(payload, &command->action);
+    } else if (strcmp(op->valuestring, "run_mode") == 0) {
+        command->op = DEVICE_OP_RUN_MODE;
+        const cJSON *mode = cJSON_GetObjectItemCaseSensitive(payload, "mode");
+        device_run_mode_t parsed;
+        if (!cJSON_IsString(mode) || !run_mode_parse(mode->valuestring, &parsed)) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        command->run_mode = (uint8_t)parsed;
+        /* 可选：控制台发现设备凭据与自己不一致时，把新配置一并带下来。
+         * 先落盘凭据再切模式，避免“已经按独立模式跑，但还用着旧 key”。 */
+        const cJSON *config = cJSON_GetObjectItemCaseSensitive(payload, "config");
+        if (config != NULL) {
+            const esp_err_t config_err = parse_cloud_config_item(config, &command->cloud);
+            if (config_err != ESP_OK) return config_err;
+            command->cloud_present = true;
+        }
+    } else if (strcmp(op->valuestring, "cloud_config") == 0) {
+        command->op = DEVICE_OP_CLOUD_CONFIG;
+        const cJSON *config = cJSON_GetObjectItemCaseSensitive(payload, "config");
+        const esp_err_t config_err = parse_cloud_config_item(config, &command->cloud);
+        if (config_err != ESP_OK) return config_err;
+        command->cloud_present = true;
     } else {
         return ESP_ERR_INVALID_ARG;
     }
@@ -822,9 +859,9 @@ static void ws_event_handler(void *handler_args, esp_event_base_t base,
         network_diagnostics_clear_tracking();
         ota_service_clear_session_token();
         device_control_on_ws_connected();
-        char hello[512];
+        char hello[576];
         const int hello_len = snprintf(hello, sizeof(hello),
-                 "{\"type\":\"hello\",\"proto\":1,\"device_id\":\"%s\",\"boot_id\":\"%s\",\"sample_rate\":%d,\"channels\":1,\"format\":\"pcm_s16le\",\"audio_pcm\":false,\"capabilities\":[\"manual\",\"action\",\"debug_display\",\"eyes_v1\",\"ota\",\"voice\",\"auto_capture\",\"ble_provision_v1\",\"ble_iot_v1\"%s%s%s]}",
+                 "{\"type\":\"hello\",\"proto\":1,\"device_id\":\"%s\",\"boot_id\":\"%s\",\"sample_rate\":%d,\"channels\":1,\"format\":\"pcm_s16le\",\"audio_pcm\":false,\"capabilities\":[\"manual\",\"action\",\"debug_display\",\"eyes_v1\",\"ota\",\"voice\",\"auto_capture\",\"ble_provision_v1\",\"ble_iot_v1\",\"run_mode_v1\",\"cloud_config_v1\"%s%s%s]}",
                  DEVICE_ID, s_boot_id, AUDIO_SAMPLE_RATE,
                  wake_service_ready() ? ",\"wake_word\"" : "",
                  camera_preview_available() ? ",\"camera\",\"camera_audio_concurrent\"" : "",
@@ -1080,9 +1117,13 @@ static void send_status(void)
     char provisioning[400];
     ble_provision_status_json(provisioning,sizeof(provisioning));
     const int output_len = snprintf(output, sizeof(output),
-             "{\"type\":\"device.status\",\"proto\":1,\"device_id\":\"%s\",\"boot_id\":\"%s\",\"uptime_ms\":%lu,\"mode\":\"%s\",\"armed\":%s,\"estop\":%s,\"stop_pending\":%s,\"manual_ready\":%s,\"linear\":%.3f,\"turn\":%.3f,\"joints\":%s,\"wifi_rssi\":%d,\"ip\":\"%s\",\"epoch\":%lu,\"last_seq\":%lu,\"watchdog_ms\":%lu,\"action_active\":%s,\"action_turn_id\":\"%s\",\"action_status\":\"%s\",\"action_error\":%s,\"last_error\":%s,\"control_busy\":%s,\"head_hold_active\":%s,\"net_diagnostics\":{\"manual_rx_count\":%lu,\"last_manual_rx_gap_ms\":%lu,\"max_manual_rx_gap_ms\":%lu,\"max_manual_submit_us\":%lu,\"max_ws_tx_us\":%lu,\"tx_queue_drop_count\":%lu,\"transport\":[%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu]},\"wake_diagnostics\":%s,%s}",
+             "{\"type\":\"device.status\",\"proto\":1,\"device_id\":\"%s\",\"boot_id\":\"%s\",\"uptime_ms\":%lu,\"mode\":\"%s\",\"run_mode\":\"%s\",\"cloud_ready\":%s,\"cloud_fp\":\"%08lx\",\"armed\":%s,\"estop\":%s,\"stop_pending\":%s,\"manual_ready\":%s,\"linear\":%.3f,\"turn\":%.3f,\"joints\":%s,\"wifi_rssi\":%d,\"ip\":\"%s\",\"epoch\":%lu,\"last_seq\":%lu,\"watchdog_ms\":%lu,\"action_active\":%s,\"action_turn_id\":\"%s\",\"action_status\":\"%s\",\"action_error\":%s,\"last_error\":%s,\"control_busy\":%s,\"head_hold_active\":%s,\"net_diagnostics\":{\"manual_rx_count\":%lu,\"last_manual_rx_gap_ms\":%lu,\"max_manual_rx_gap_ms\":%lu,\"max_manual_submit_us\":%lu,\"max_ws_tx_us\":%lu,\"tx_queue_drop_count\":%lu,\"transport\":[%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu]},\"wake_diagnostics\":%s,%s}",
              DEVICE_ID, s_boot_id, (unsigned long)(esp_timer_get_time() / 1000),
-             status.manual_mode ? "manual" : "ai", status.armed ? "true" : "false",
+             status.manual_mode ? "manual" : "ai",
+             run_mode_name(run_mode_get()),
+             device_config_cloud_ready() ? "true" : "false",
+             (unsigned long)device_config_fingerprint(),
+             status.armed ? "true" : "false",
              status.estop ? "true" : "false",
              status.stop_pending ? "true" : "false",
              status.manual_ready ? "true" : "false",

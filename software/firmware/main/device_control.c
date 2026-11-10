@@ -8,13 +8,17 @@
 #include <string.h>
 
 #include "esp_err.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hardware_config.h"
 #include "pwm_test.h"
+#include "run_mode.h"
 #include "task_layout.h"
+
+static const char *TAG = "device_control";
 
 #define CONTROL_TASK_STACK 6144
 #define CONTROL_TASK_PRIORITY 6
@@ -679,6 +683,10 @@ esp_err_t device_control_submit(const device_command_t *command)
         return ESP_ERR_TIMEOUT;
     }
     esp_err_t err = ESP_OK;
+    /* 运行模式与云端凭据都要写 NVS，几十毫秒级；不能持 s_state_mutex 去做，
+     * 否则运动/心跳等高频路径都会被这段 flash 写挡住。先记账，出锁再落盘。 */
+    int pending_run_mode = -1;
+    bool pending_cloud_config = false;
     if (!s_state.session_ready || strcmp(command->session_id, s_session_id) != 0) {
         err = ESP_ERR_INVALID_STATE;
     } else if (command->seq <= s_state.last_seq) {
@@ -709,6 +717,31 @@ esp_err_t device_control_submit(const device_command_t *command)
             s_state.last_error[0] = '\0';
             locked_state_stop(false, NULL);
             s_last_frame_us = 0;
+        }
+    } else if (command->op == DEVICE_OP_RUN_MODE) {
+        if (command->epoch < s_state.epoch) {
+            err = ESP_ERR_INVALID_STATE;
+        } else {
+            /* 切模式必须让设备先停下来：进入独立模式后 PC 不再下发命令，
+             * 残留的 arming/动作没人收尾。 */
+            s_state.epoch = command->epoch;
+            s_state.last_seq = command->seq;
+            s_state.last_error[0] = '\0';
+            locked_state_stop(false, NULL);
+            s_last_frame_us = 0;
+            pending_run_mode = command->run_mode;
+            /* 控制台在切独立模式时若发现凭据不一致，会随命令一并带下来；
+             * 这里与模式一起记账，保证“落盘凭据”和“切模式”前后脚完成。 */
+            if (command->cloud_present) pending_cloud_config = true;
+        }
+    } else if (command->op == DEVICE_OP_CLOUD_CONFIG) {
+        if (command->epoch < s_state.epoch) {
+            err = ESP_ERR_INVALID_STATE;
+        } else {
+            /* 只更新凭据，不动运动状态：设置页保存后单独同步也走这条路。 */
+            s_state.last_seq = command->seq;
+            s_state.last_error[0] = '\0';
+            pending_cloud_config = true;
         }
     } else if (command->op != DEVICE_OP_STOP && command->epoch != s_state.epoch) {
         err = ESP_ERR_INVALID_STATE;
@@ -850,6 +883,28 @@ esp_err_t device_control_submit(const device_command_t *command)
         err = ESP_ERR_INVALID_ARG;
     }
     xSemaphoreGive(s_state_mutex);
+    if (err == ESP_OK && pending_cloud_config) {
+        device_config_t cloud = command->cloud;
+        /* 与模式一起下发时，把目标模式一并写进同一份 blob，省掉一次
+         * “先写旧模式、再写新模式”的中间态。 */
+        if (pending_run_mode >= 0) cloud.run_mode = (uint8_t)pending_run_mode;
+        const esp_err_t cloud_err = device_config_save(&cloud);
+        if (cloud_err != ESP_OK) {
+            /* 凭据没落盘就绝不能切到独立模式：那会让设备带着旧 key 去连云端，
+             * 表现为“能唤醒、没反应”，排查成本远高于直接报错。 */
+            ESP_LOGW(TAG, "cloud config apply failed: %s", esp_err_to_name(cloud_err));
+            err = cloud_err;
+        }
+    }
+    if (err == ESP_OK && pending_run_mode >= 0) {
+        const esp_err_t mode_err = run_mode_set((device_run_mode_t)pending_run_mode, "ws_command");
+        if (mode_err != ESP_OK) {
+            /* 已经推进了 seq/epoch，PC 看到 ack 里的错误后会用新的 seq 重试；
+             * 不回滚 seq，避免重放同一条命令。 */
+            ESP_LOGW(TAG, "run mode apply failed: %s", esp_err_to_name(mode_err));
+            err = mode_err;
+        }
+    }
     return err;
 }
 

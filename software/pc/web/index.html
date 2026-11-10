@@ -11,6 +11,7 @@
   <span class="brand">小D控制台</span>
   <span class="status-item"><span id="runtime-dot" class="dot offline"></span><span id="runtime-label">连接中</span></span>
   <span class="status-item" id="hybrid-mode-state">混合 · 云端对话与语音 / 本地动作协调与记忆整理</span>
+  <span class="status-item" id="run-mode-badge" data-run-mode="unknown">模式 · 读取中</span>
   <span id="restart-required" class="status-item warn" hidden="">配置已保存 · 需重启</span>
 
   <span class="status-item debug-live-status" data-debug-device-status="">设备 · 读取中</span>
@@ -63,7 +64,18 @@
 <p id="iot-fields" class="subtle"></p><button id="iot-register" type="submit">登记并允许提醒</button>
 </form><h3>已登记设备</h3><div id="iot-devices"></div><h3>最近消息</h3><div id="iot-events"></div>
 </section>
-</section><section id="devices-page" class="workspace-page card-grid" hidden=""><section class="device-camera-card card" aria-labelledby="device-camera-title">
+</section><section id="devices-page" class="workspace-page card-grid" hidden=""><section class="run-mode-card card" aria-labelledby="run-mode-title">
+          <div class="device-voice-heading">
+            <h3 id="run-mode-title">运行模式</h3>
+            <span id="run-mode-state" class="voice-phase" role="status">读取中…</span>
+          </div>
+          <p class="subtle">依赖 PC：语音识别、对话与动作规划都在电脑上，设备只负责执行。独立运行：设备自己连云端语音与对话，电脑关掉也能工作。</p>
+          <div class="device-voice-controls" role="group" aria-label="切换运行模式">
+            <button id="run-mode-pc" type="button" aria-pressed="false" disabled="">切回 PC 依赖</button>
+            <button id="run-mode-standalone" type="button" aria-pressed="false" disabled="">切到独立运行</button>
+          </div>
+          <p id="run-mode-note" class="subtle" role="status">正在读取设备模式…</p>
+        </section><section class="device-camera-card card" aria-labelledby="device-camera-title">
           <div class="device-camera-heading">
             <h3 id="device-camera-title">摄像头</h3>
             <span id="device-camera-status" class="camera-phase" role="status">读取状态中…</span>
@@ -192,6 +204,34 @@
     <div class="assistant-model-actions"><button id="assistant-primary-cloud" type="button">使用主对话云端配置</button><button id="assistant-test" type="button">测试连接</button><button id="assistant-save" type="submit">保存并应用</button><button id="assistant-close" type="button">重新读取</button></div>
     <p id="assistant-model-status" role="status" aria-live="polite"></p>
   </form>
+</section><section class="card" id="cloud-endpoint-panel">
+  <form id="cloud-endpoint-form">
+    <h3>独立模式云端接口</h3>
+    <p class="subtle">设备不接电脑时，语音识别、对话与语音合成由它自己直连云端。地址与密钥保存在本机；切换到独立模式时若与设备上的不一致，会自动随切换命令下发。</p>
+    <fieldset>
+      <legend>语音识别 ASR</legend>
+      <label>接口地址<input id="cp-asr-url" type="url" maxlength="127" placeholder="https://api.xiaomimimo.com/v1/chat/completions"></label>
+      <label>API Key<input id="cp-asr-key" type="password" maxlength="95" autocomplete="new-password" placeholder="留空保留原值"></label>
+      <label>模型<input id="cp-asr-model" maxlength="47" placeholder="mimo-v2.5-asr"></label>
+    </fieldset>
+    <fieldset>
+      <legend>语音合成 TTS</legend>
+      <label>接口地址<input id="cp-tts-url" type="url" maxlength="127" placeholder="https://api.xiaomimimo.com/v1/chat/completions"></label>
+      <label>API Key<input id="cp-tts-key" type="password" maxlength="95" autocomplete="new-password" placeholder="留空保留原值"></label>
+      <label>音色<input id="cp-tts-voice" maxlength="47" placeholder="mimo_default"></label>
+      <label>资源 ID（Ark 需要，MiMo 留空）<input id="cp-tts-resource" maxlength="47" placeholder="seed-tts-2.0"></label>
+    </fieldset>
+    <fieldset>
+      <legend>对话模型</legend>
+      <label>接口地址<input id="cp-llm-url" type="url" maxlength="127" placeholder="https://api.deepseek.com"></label>
+      <label>API Key<input id="cp-llm-key" type="password" maxlength="95" autocomplete="new-password" placeholder="留空保留原值"></label>
+      <label>模型<input id="cp-llm-model" maxlength="47" placeholder="deepseek-flash"></label>
+    </fieldset>
+    <label class="cloud-endpoint-vision"><input id="cp-vision" type="checkbox"> 每轮对话自动拍照，连同画面一起交给云端模型</label>
+    <p id="cp-key-state" class="subtle"></p>
+    <div class="cloud-endpoint-actions"><button id="cp-import" type="button">从 PC 现有配置填入</button><button id="cp-reload" type="button">重新读取</button><button id="cp-save" type="submit">保存</button><button id="cp-apply" type="button">保存并同步到设备</button></div>
+    <p id="cp-status" role="status" aria-live="polite"></p>
+  </form>
 </section></div></section>
  <section id="settings-speech"><h2>语音与对话</h2><div class="settings-grid"><div id="settings-behavior"></div><section class="card"><h3>机器人音量</h3><p class="subtle">设备在线时调整，确认后立即生效。</p>          <div class="device-voice-volume">
             <label for="device-voice-volume">ESP 扬声器音量</label>
@@ -278,5 +318,5 @@
 <script src="robot.js"></script><script src="ble_provision.js"></script><script src="device_voice.js"></script><script src="agent_face.js"></script><script src="device_camera.js"></script><script src="debug_workbench.js"></script><script src="llm_requests.js"></script><script src="console_activity.js"></script><script src="persona.js"></script><script src="memory_candidates.js"></script>
 <script src="service_settings.js"></script><script src="settings.js"></script>
 <script src="firmware_update.js"></script>
-<script src="iot_devices.js"></script><script src="integrations.js"></script>
+<script src="iot_devices.js"></script><script src="integrations.js"></script><script src="run_mode.js"></script><script src="cloud_endpoint.js"></script>
 </body></html>

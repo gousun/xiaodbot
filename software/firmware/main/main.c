@@ -24,6 +24,8 @@
 #include "display_test.h"
 #include "hardware_config.h"
 #include "net_config.h"
+#include "device_config.h"
+#include "run_mode.h"
 #include "ble_provision.h"
 #include "network_service.h"
 #include "pwm_test.h"
@@ -855,7 +857,7 @@ static void print_help(void)
         printf("BOOT_BUSY display_initialization_in_progress\n");
         return;
     }
-    printf("COMMANDS: help | netcfg <base64-json> | net status | i2c | status | tone | sound | record | loop | codecprobe | selfloop | adcprobe | adcreset | play | dump | led | breathe | servo 0..5 | servo sweep 0..5 | motor 1..2 | hold 1|2|both | screen [test|info|clear|white|compat|status] | camera [probe|info|capture|dump|off] | stop [motion]\n");
+    printf("COMMANDS: help | netcfg <base64-json> | net status | mode [pc|standalone] | cloud [status] | i2c | status | tone | sound | record | loop | codecprobe | selfloop | adcprobe | adcreset | play | dump | led | breathe | servo 0..5 | servo sweep 0..5 | motor 1..2 | hold 1|2|both | screen [test|info|clear|white|compat|status] | camera [probe|info|capture|dump|off] | stop [motion]\n");
 }
 
 static void handle_line(char *line)
@@ -900,6 +902,29 @@ static void handle_line(char *line)
     }
     if (token_count == 2 && strcmp(tokens[0], "net") == 0 && strcmp(tokens[1], "status") == 0) {
         network_service_status();
+        return;
+    }
+    if (token_count == 1 && strcmp(tokens[0], "mode") == 0) {
+        printf("RUN_MODE mode=%s\n", run_mode_name(run_mode_get()));
+        return;
+    }
+    if (token_count == 2 && strcmp(tokens[0], "mode") == 0) {
+        device_run_mode_t mode;
+        if (!run_mode_parse(tokens[1], &mode)) {
+            printf("RUN_MODE_ERROR invalid_mode expected=pc|standalone\n");
+            return;
+        }
+        const esp_err_t mode_err = run_mode_set(mode, "serial");
+        if (mode_err == ESP_OK) printf("RUN_MODE_SET mode=%s\n", run_mode_name(run_mode_get()));
+        else printf("RUN_MODE_ERROR %s\n", esp_err_to_name(mode_err));
+        return;
+    }
+    if (token_count == 1 && strcmp(tokens[0], "cloud") == 0) {
+        device_config_report();
+        return;
+    }
+    if (token_count == 2 && strcmp(tokens[0], "cloud") == 0 && strcmp(tokens[1], "status") == 0) {
+        device_config_report();
         return;
     }
 
@@ -1044,6 +1069,11 @@ void app_main(void)
     printf("DIAGNOSTIC_SERVICE_INIT %s\n", esp_err_to_name(diagnostic_service_err));
     err = net_config_init();
     printf("NET_NVS_INIT %s\n", esp_err_to_name(err));
+    const esp_err_t devcfg_err = device_config_init();
+    printf("DEVICE_CONFIG_INIT %s\n", esp_err_to_name(devcfg_err));
+    const esp_err_t run_mode_err = run_mode_init();
+    printf("RUN_MODE_INIT %s mode=%s\n", esp_err_to_name(run_mode_err),
+           run_mode_name(run_mode_get()));
     esp_err_t display_lock_err = display_test_lock_init();
     printf("DISPLAY_LOCK_INIT %s\n", esp_err_to_name(display_lock_err));
     esp_err_t control_err = device_control_init(s_pwm_ready);

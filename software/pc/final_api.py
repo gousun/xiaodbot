@@ -15,9 +15,15 @@ returns embeddings, photos, raw memory text or credentials.
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, Mapping
 
 __all__ = ["FinalApiRouter", "MAX_BODY_BYTES"]
+
+
+def _now_stamp() -> str:
+    """本地时间戳，只用于给“配置已同步”留个可读的时间点。"""
+    return time.strftime('%Y-%m-%dT%H:%M:%S')
 
 MAX_BODY_BYTES = 4096
 EXTRA_ROUTES = {
@@ -80,6 +86,95 @@ class FinalApiRouter:
             if error:return 400,{'ok':False,'error':error}
             result=iot.register(payload) if path.endswith('register') else iot.remove(payload)
             return (200 if result.get('ok') else 400),result
+        if path=='/api/device/run-mode':
+            # 模式归设备所有：这里只转发意图并回报设备状态帧里的确认值。
+            # 不缓存“上次设置成功的模式”，避免断连时给出与设备不一致的答案。
+            link=ctx.get('device_link')
+            if link is None:return 503,{'ok':False,'error':'device_link_unavailable'}
+            if method=='GET':
+                status=link.status()
+                device=status.get('device') or {}
+                cloud=ctx.get('cloud_endpoint')
+                info=cloud.status() if cloud is not None else {}
+                return 200,{'ok':True,'run_mode':device.get('run_mode'),
+                            'cloud_ready':device.get('cloud_ready'),
+                            'cloud_fingerprint':device.get('cloud_fingerprint'),
+                            'console_fingerprint':info.get('fingerprint'),
+                            'cloud_pending':info.get('pending_sync'),
+                            'connected':bool(device.get('connected'))}
+            if method!='POST':return 405,{'ok':False,'error':'method_not_allowed'}
+            payload,error=self._parse(body)
+            if error:return 400,{'ok':False,'error':error}
+            if set(payload)!={'mode'}:return 400,{'ok':False,'error':'invalid_fields'}
+            mode=payload.get('mode')
+            if mode not in ('pc','standalone'):return 400,{'ok':False,'error':'invalid_mode'}
+            # 进独立模式前先比一次凭据：设备只上报指纹，密钥原文不出设备。
+            # 不一致就把配置随切换命令一起带下去，由固件先落盘再切模式。
+            cloud=ctx.get('cloud_endpoint')
+            cloud_config=None;cloud_fp=None
+            if mode=='standalone' and cloud is not None:
+                info=cloud.status()
+                device_now=link.status().get('device') or {}
+                # 连接中的设备若两个云端字段都没有，说明固件还不认识这套配置；
+                # 此时切过去只会有动作、没有对话，直接说明需要升级。
+                if (device_now.get('connected') and device_now.get('cloud_ready') is None
+                        and device_now.get('cloud_fingerprint') is None):
+                    return 409,{'ok':False,'error':'firmware_too_old'}
+                if info.get('ready'):
+                    cloud_config=cloud.payload_for_device()
+                    cloud_fp=info.get('fingerprint')
+                elif device_now.get('connected') and not device_now.get('cloud_ready'):
+                    # 本地没配好、设备上也没有：切过去只会“能唤醒、没反应”，
+                    # 直接说清缺哪几项比让用户自己猜要好。
+                    return 409,{'ok':False,'error':'cloud_not_configured',
+                                'missing':info.get('missing') or []}
+            try:
+                status=link.set_run_mode(mode,cloud_config=cloud_config,cloud_fingerprint=cloud_fp)
+            except ValueError:
+                return 400,{'ok':False,'error':'invalid_mode'}
+            except RuntimeError as exc:
+                return 409,{'ok':False,'error':str(exc)}
+            device=status.get('device') or {}
+            return 200,{'ok':True,'requested':mode,'run_mode':device.get('run_mode'),
+                        'cloud_ready':device.get('cloud_ready'),
+                        'cloud_synced':bool(status.get('cloud_synced')),
+                        'cloud_unsupported':bool(status.get('cloud_unsupported')),
+                        'connected':bool(device.get('connected'))}
+        if path=='/api/device/cloud-endpoint/suggest' and method=='GET':
+            cloud=ctx.get('cloud_endpoint')
+            if cloud is None:return 503,{'ok':False,'error':'cloud_endpoint_unavailable'}
+            result=cloud.import_from_config()
+            return (200 if result.get('ok') else 409),result
+        if path=='/api/device/cloud-endpoint' and method in ('GET','POST'):
+            cloud=ctx.get('cloud_endpoint')
+            if cloud is None:return 503,{'ok':False,'error':'cloud_endpoint_unavailable'}
+            link=ctx.get('device_link')
+            device=(link.status().get('device') or {}) if link is not None else {}
+            if method=='GET':
+                # 设备自己上报指纹，两边一致就说明这次保存已真正生效；
+                # 此时才清掉待同步标记，而不是“命令发出去了就算成功”。
+                if (device.get('cloud_fingerprint') and
+                        device.get('cloud_fingerprint')==cloud.fingerprint()):
+                    cloud.mark_synced(_now_stamp())
+                return 200,{'ok':True,**cloud.status(),
+                            'device_ready':bool(device.get('cloud_ready')),
+                            'device_fingerprint':device.get('cloud_fingerprint'),
+                            'connected':bool(device.get('connected'))}
+            payload,error=self._parse(body)
+            if error:return 400,{'ok':False,'error':error}
+            if 'values' not in payload or set(payload)-{'values','apply'}:
+                return 400,{'ok':False,'error':'invalid_fields'}
+            result=cloud.save(payload['values'])
+            if not result.get('ok'):return 400,result
+            applied=False
+            if payload.get('apply') is True:
+                if link is None:return 503,{**result,'ok':False,'error':'device_link_unavailable'}
+                try:
+                    link.push_cloud_config(cloud.payload_for_device())
+                except (RuntimeError,ValueError) as exc:
+                    return 409,{**result,'ok':False,'error':str(exc)}
+                applied=True
+            return 200,{**result,'applied':applied,'connected':bool(device.get('connected'))}
         if method=='GET' and path=='/api/device/ota/status':
             ota=ctx.get('device_ota')
             if ota is not None:return 200,ota.status()
