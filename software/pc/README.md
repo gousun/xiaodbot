@@ -83,6 +83,18 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/build_desktop_laun
 
 不指定 `-OutputPath` 时默认生成项目根目录的 EXE。`-DesktopShortcut` 可创建或更新桌面快捷方式。图标源文件在 `assets/branding/`，网页副本为 `web/favicon.ico`。
 
+打包脚本递归收集 `web/` 下的 `.html`、`.css`、`.js`、`.svg`、`.png`、`.ico`、`.woff2`，没有硬编码清单，新增文件会自动收进去。启动器把资源压缩为 `Spheribot.Web.zip` 内嵌，并按 zip 内容的 SHA256 前 16 位生成缓存目录，每次启动解压覆盖。**因此改动 `web/` 后必须重跑此脚本并重启桌面应用**：只改源码不会让控制台生效，服务读的是缓存副本而不是 `web/`。可用「构建输出里的 `web_assets` 数量」核对是否包含新增文件。
+
+## 云端直连模式与控制台
+
+控制台顶部导航「设备」的第一张卡片是「运行模式」，含「切回 PC 依赖」和「切到云端直连」两个按钮；顶栏另有只读的模式徽章。按钮仅在设备已连接时可用（每 4 秒轮询），断连时保持灰态而不是缓存一个可能过期的模式。
+
+云端直连模式下控制台是观察态：输入框禁用，表单提交在捕获阶段拦截，避免与设备自己的动作流并行覆盖关节。云端 ASR / 对话 / TTS 端点与密钥在「设置 → 云端直连接口」配置；切换到云端直连模式时比较 FNV-1a 指纹，不一致才随命令下发，并同步推送人设。
+
+后端接口：`GET/POST /api/device/run-mode`、`GET/POST /api/device/cloud-endpoint`、`GET /api/device/cloud-endpoint/suggest`。注意 TTS 必须填 Ark 的单向流接口，MiMo 的 TTS 是 `chat/completions` SSE，固件没有实现该协议。
+
+**命名约定**：对外统一称「云端直连」，但协议取值 `'standalone'`、枚举 `DEVICE_RUN_MODE_STANDALONE`、DOM id `run-mode-standalone`、固件串口命令 `mode standalone`、NVS 里已持久化的值都**保持不变**。原英文名取的是 "stand alone from PC"（独立于 PC），本身没有错，改的只是容易被读成「离线自主」的中文文案；动协议值会让已部署设备与新旧版本互不识别，OTA 回滚也会错位。新增代码请沿用 `standalone` 标识符，只在用户可见文本里用「云端直连」。
+
 ## 测试
 
 快速检查桌面运行时：
@@ -97,7 +109,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/build_desktop_laun
 ./.venv-win/Scripts/python.exe -B tools/run_regression.py --output ../../build/checks/my_regression.log
 ```
 
-回归测试用于验证程序行为。收音、音质、机械动作和固件升级仍需实机验证。
+全量单测可直接用 `unittest discover`（`tests/` 没有 `__init__.py`，不要加 `-t .`）：
+
+```powershell
+./.venv-win/Scripts/python.exe -B -m unittest discover -s tests -q
+```
+
+2026-11-10 全量为 2445 项，失败数从 49 降到 27（逐条 A/B 比对确认无新增失败）；剩余失败集中在部分 stage2 观察链、语音归属契约和启动类用例，多为旧断言与新语义脱节，属既有测试债。修复时优先按「同源根因」成批处理，并用 `git stash` 做改动前后清单对比，避免把既有失败误判成本轮引入。
+
+回归测试用于验证程序行为。收音、音质、机械动作和固件升级仍需实机验证；云端直连模式已在 2026-11-10 完成真机全流程验收，详见[项目总览](../../README.md)。
 
 ## 配置与数据
 

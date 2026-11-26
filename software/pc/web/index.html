@@ -69,10 +69,10 @@
             <h3 id="run-mode-title">运行模式</h3>
             <span id="run-mode-state" class="voice-phase" role="status">读取中…</span>
           </div>
-          <p class="subtle">依赖 PC：语音识别、对话与动作规划都在电脑上，设备只负责执行。独立运行：设备自己连云端语音与对话，电脑关掉也能工作。</p>
+          <p class="subtle">依赖 PC：识别、对话与动作规划都在电脑上，设备只负责执行。云端直连：设备绕过 PC 自己连云端 ASR / 对话 / TTS，仍需 Wi-Fi 与云端接口（不是离线运行），电脑关掉也能工作。</p>
           <div class="device-voice-controls" role="group" aria-label="切换运行模式">
             <button id="run-mode-pc" type="button" aria-pressed="false" disabled="">切回 PC 依赖</button>
-            <button id="run-mode-standalone" type="button" aria-pressed="false" disabled="">切到独立运行</button>
+            <button id="run-mode-standalone" type="button" aria-pressed="false" disabled="">切到云端直连</button>
           </div>
           <p id="run-mode-note" class="subtle" role="status">正在读取设备模式…</p>
         </section><section class="device-camera-card card" aria-labelledby="device-camera-title">
@@ -206,8 +206,8 @@
   </form>
 </section><section class="card" id="cloud-endpoint-panel">
   <form id="cloud-endpoint-form">
-    <h3>独立模式云端接口</h3>
-    <p class="subtle">设备不接电脑时，语音识别、对话与语音合成由它自己直连云端。地址与密钥保存在本机；切换到独立模式时若与设备上的不一致，会自动随切换命令下发。</p>
+    <h3>云端直连接口</h3>
+    <p class="subtle">设备不接电脑时，语音识别、对话与语音合成由它自己直连云端，仍需 Wi-Fi 与可用的云端 API。地址与密钥保存在本机；切换到云端直连模式时若与设备上的不一致，会自动随切换命令下发。</p>
     <fieldset>
       <legend>语音识别 ASR</legend>
       <label>接口地址<input id="cp-asr-url" type="url" maxlength="127" placeholder="https://api.xiaomimimo.com/v1/chat/completions"></label>

@@ -4,9 +4,9 @@
  const state=document.getElementById('run-mode-state');
  const note=document.getElementById('run-mode-note');
  const buttons={pc:document.getElementById('run-mode-pc'),standalone:document.getElementById('run-mode-standalone')};
- const labels={pc:'依赖 PC',standalone:'独立运行'};
+ const labels={pc:'依赖 PC',standalone:'云端直连'};
  let current=null,busy=false;
- // 独立模式 = 观察态。设备自己把一轮对话走完，电脑再发消息只会插进两条并行
+ // 云端直连模式 = 观察态。设备自己把一轮对话走完，电脑再发消息只会插进两条并行
  // 的动作流里，关节互相覆盖。这里不是“建议禁用”，而是在捕获阶段直接拦掉提交。
  function applyObserveMode(mode){
   const observe=mode==='standalone';
@@ -14,8 +14,8 @@
   const input=document.getElementById('text-input');
   if(input){
    input.disabled=observe;
-   if(observe)input.placeholder='独立运行中：对话由设备自己完成，电脑只观察';
-   else if((input.placeholder||'').startsWith('独立运行中'))input.placeholder='输入消息，回车发送';
+   if(observe)input.placeholder='云端直连中：对话由设备自己完成，电脑只观察';
+   else if((input.placeholder||'').startsWith('云端直连中'))input.placeholder='输入消息，回车发送';
   }
  }
  const form=document.getElementById('input-form');
@@ -24,7 +24,7 @@
    if(document.body.dataset.runMode!=='standalone')return;
    event.preventDefault();
    event.stopImmediatePropagation();
-   if(note)note.textContent='独立运行中，电脑不再下发对话；切回“依赖 PC”后才能在这里说话。';
+   if(note)note.textContent='云端直连中，电脑不再下发对话；切回“依赖 PC”后才能在这里说话。';
   },true);
  }
  // 设备是模式的唯一权威。这里只做展示与转发，断连时宁可显示“未知”，
@@ -51,10 +51,10 @@
   const drift=Boolean(data.console_fingerprint&&data.cloud_fingerprint&&
    data.console_fingerprint!==data.cloud_fingerprint);
   if(data.run_mode==='standalone')return data.cloud_ready===false
-   ?'设备已切到独立运行，但还没配云端凭据（ASR/对话/TTS），现在叫醒它不会有回复。'
-   :(drift?'设备正在独立运行，但设备上的凭据与“设置”页不同，下次切换会自动下发。'
+   ?'设备已切到云端直连，但还没配云端凭据（ASR/对话/TTS），现在叫醒它不会有回复。'
+   :(drift?'设备正在云端直连，但设备上的凭据与“设置”页不同，下次切换会自动下发。'
     :'设备正在自己连云端语音与对话，电脑可继续接入观察。');
-  if(drift)return '切到独立模式时会把“设置”页里的云端凭据一并下发到设备。';
+  if(drift)return '切到云端直连模式时会把“设置”页里的云端凭据一并下发到设备。';
   return '语音、对话与动作规划在电脑上执行，设备只负责动作。';
  }
  async function request(body){
@@ -73,7 +73,7 @@
    note.textContent='正在切换…';
    try{const data=await request({mode});render(data);
     const persona=data.persona||{};
-    // 人设是独立模式的“灵魂”：没同步下去，机器人会用兜底人格说话，
+    // 人设是云端直连模式的“灵魂”：没同步下去，机器人会用兜底人格说话，
     // 而这种偏差在演示现场很难当场发现，所以必须显式说出来。
     const personaNote=persona.pushed
      ?(persona.truncated
@@ -81,14 +81,14 @@
        :' 人设已同步到设备。')
      :(persona.error?` 人设同步失败：${persona.error}。`:'');
     let base;
-    if(data.cloud_unsupported)base='设备已切换，但固件不支持凭据下发，需要先升级固件才能在独立模式下对话。';
+    if(data.cloud_unsupported)base='设备已切换，但固件不支持凭据下发，需要先升级固件才能在云端直连模式下对话。';
     else if(data.cloud_synced)base='已下发切换请求，并同时把云端凭据更新到设备，等待设备确认…';
     else base='已下发切换请求，等待设备确认…';
     note.textContent=mode==='standalone'?base+personaNote:base;}
    catch(error){note.textContent=error.message==='firmware_too_old'
-    ?'设备固件还不支持独立模式，请先升级固件。'
+    ?'设备固件还不支持云端直连模式，请先升级固件。'
     :error.message==='cloud_not_configured'
-     ?'先在“设置 → 独立模式云端接口”里补齐 ASR、对话、TTS 三项。'
+     ?'先在“设置 → 云端直连接口”里补齐 ASR、对话、TTS 三项。'
      :error.message==='device is not connected'?'设备未连接，模式未更改。':'切换失败，模式未更改，请重试。';}
    finally{busy=false;setTimeout(poll,1200);}
   });

@@ -1,6 +1,6 @@
 (() => {
  'use strict';
- // 独立模式凭据：控制台只是“编辑 + 暂存”，真正生效由设备状态帧里的指纹确认。
+ // 云端直连模式凭据：控制台只是“编辑 + 暂存”，真正生效由设备状态帧里的指纹确认。
  // 因此这里从不显示密钥原文，只显示“已保存 / 未填”，避免截图或旁人扫一眼就泄露。
  const form=document.getElementById('cloud-endpoint-form');
  if(!form)return;
@@ -50,13 +50,13 @@
  function describe(data){
   if(!data.ready){
    const missing=(data.missing||[]).map(name=>labels[name]||name);
-   return '还缺：'+missing.join('、')+'。补齐后才能切到独立模式。';
+   return '还缺：'+missing.join('、')+'。补齐后才能切到云端直连模式。';
   }
   if(!data.connected)return '接口已填好。设备未连接，切换时会再比对一次并下发。';
   if(data.device_fingerprint&&data.device_fingerprint===data.fingerprint)
    return '设备上的凭据与本页一致，切换时不会重复写入。';
   if(data.device_fingerprint)
-   return '设备上的凭据与本页不同：切到独立模式时会自动下发。';
+   return '设备上的凭据与本页不同：切到云端直连模式时会自动下发。';
   return '设备尚未上报凭据指纹，切换时会按“不一致”处理并下发一次。';
  }
 

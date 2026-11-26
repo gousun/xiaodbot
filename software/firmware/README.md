@@ -11,6 +11,7 @@
 - Wi-Fi 联网、PC 会话、蓝牙配网与 BLE IoT 接入。
 - 舵机关节、履带和屏幕表情控制。
 - 设备状态回执、会话校验、超时保护与固件升级。
+- 云端直连模式：只连 Wi-Fi 与云端，自己完成唤醒、端点检测、ASR、LLM、动作与 TTS。
 
 部分名称含 `test` 的 C 文件属于正式模块，参与 `main/CMakeLists.txt` 中的编译。
 
@@ -68,13 +69,40 @@ idf.py -B ../../build/firmware -p COMxx monitor
 | `main/device_control.c`、`main/pwm_test.c` | 动作与 PWM 执行 |
 | `main/eye_face.c` | 屏幕表情 |
 | `main/ota_service.c` | 固件升级 |
+| `main/cloud_*.c` | 云端直连模式：HTTP/编解码、SNTP、ASR、LLM、TTS、视觉、人设、动作与回合状态机 |
 | `tools/` | 主机诊断与边界检查 |
 
 `managed_components/` 是 ESP-IDF 管理的组件目录，构建输出和下载依赖不属于业务源码。
 
+## 云端直连模式与串口自检
+
+`mode standalone` 切换后设备自行完成一整轮对话，`mode pc` 切回。云端凭据存 `devcfg`，与 Wi-Fi 配网 `netcfg` 分离；切换时比较 FNV-1a 指纹，由控制台决定是否随命令下发，并单独推送人设。
+
+串口可用 `tools/device_console.py --port COMxx --send "<命令>"` 下发（该工具在 USB CDC 掉线时会自动重开端口）：
+
+| 命令 | 用途 |
+| --- | --- |
+| `cloud` | 凭据与模式摘要，密钥只报 set/unset |
+| `cloud time` | SNTP 状态与当前时间 |
+| `cloud session` / `cloud net` | 回合统计、VAD 电平与各云模块请求数 |
+| `cloud shot` | 只抓一张 JPEG，不上传 |
+| `cloud asr <ms>` / `cloud tts <text>` / `cloud llm <text>` | 分段验证 |
+| `cloud say <text>` | 跳过录音，跑完整一轮（含拍照、动作、朗读） |
+| `cloud turn` | 真录音、真过端点检测，但不需要唤醒词 |
+| `cloud prompt` / `cloud action` / `mem` | 提示词、动作统计、内存水位 |
+
+`cloud turn` 用于把「唤醒词识别」和「唤醒之后的编排」分开验证，出问题时一条命令就能定位是哪一段。端点检测用整流平均幅度，阈值跟随环境噪声底自适应（`噪声 × 3`，钳在 90~400），不再是写死的固定值；`cloud session` 的 `vad peak/threshold/noise` 一行可直接判断阈值是否合适。
+
 ## 验证与资料
 
 完成构建后，建议按联网、唤醒、收音、播放、图像、动作和升级分别验证。编译成功与软件检查通过并不代表硬件已验收。
+
+2026-11-10 已完成云端直连模式真机全流程验收：真人喊「小迪小迪」后跑通
+`ASR → LLM(action=head_up) → ACTION_START → TTS_OK pcm_bytes=173066 → TURN_DONE ok=1`，
+并确认实际有声音、有动作。随后连跑 19 轮不同输入，19/19 全成功：LLM 耗时中位
+2010ms、首字延迟中位 1078ms、19/19 带动作，内部 RAM 稳定在 30099 不泄漏。
+
+尚未覆盖：真人长时间连续多轮唤醒、不同房间噪声下的唤醒率与误唤醒率。
 
 历史联调文档保留对应阶段的现象与处理方式，阅读时请结合日期和后续修改记录。
 
