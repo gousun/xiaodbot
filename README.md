@@ -13,6 +13,8 @@
 - **连续任务**：云端模型持续观察画面，分步执行短动作，直到完成或被取消
 - **定时提醒与工具**：提醒、音量、音乐、联网查询，失败结果回传上下文而不是静默
 - **PC 端唤醒控制**：控制台可开关唤醒词、手动触发唤醒、读取唤醒诊断（识别后端、候选词、采集占用）
+- **人脸识别**：本地 InsightFace 引导式注册，按人物绑定身份与记忆，原始照片不落盘
+- **句尾检测**：本地 Silero VAD + Smart Turn，语义与静音双判据，阈值可调
 - **可扩展**：新增对话工具、新增 IoT 设备都只需按既有接口登记，不改主流程
 
 ## 混合模型流程
@@ -70,6 +72,52 @@ tool("create_reminder", "创建一次性提醒", {"text": STR, "at": STR}, ["tex
 ```
 
 `requires` 是能力门控：宿主没有对应能力时，该工具不会出现在模型可用的清单里；`mutating=True` 的工具会走宿主校验路径。新增任务只需在此登记 + 在宿主侧实现执行函数，模型即可调用，不需要改对话流程。
+
+## 感知接口：人脸识别与句尾检测
+
+### 人脸识别
+
+识别跑在独立工作进程里（InsightFace `buffalo_m` 的检测 + 识别模块，CPU 推理，输入 640×640），宿主与它之间是 stdin/stdout 的 JSON-lines 会话协议：`start_session` 建立会话后逐帧送图，只回传检测框与身份结果，结束调用 `end_session`。启动前会校验本地模型文件（存在性 + 字节数 + SHA-256），没有联网下载路径，日志不写图像、embedding 或人名。
+
+模板库是本地 SQLite，`person_id` 为稳定 UUID，按角度保存 embedding：
+
+| 接口 | 作用 |
+| --- | --- |
+| `list_persons` / `get_person` / `count_persons` | 查询已登记人物与模板数量 |
+| `update_person` / `delete_person` | 修改或删除人物档案 |
+| `cosine_threshold` / `margin` | 余弦阈值 0.5、与次优差值 0.05（工程默认，未标定） |
+| `model_id` / `embedding_dim` | 模型身份与向量维度，跨模型 embedding 直接拒绝 |
+
+插入是单事务的：一次注册要么完整存在，要么什么都不留下；原始照片不入库（表中没有照片字段）。不满足阈值或与次优差距不足时判为未知，不会强行归类到最近邻。用户明确要求记住自己时，对话流程进入引导式多角度采集。
+
+### 句尾检测（端点检测）
+
+本地 Silero VAD + Smart Turn v3，16 kHz PCM16，纯 CPU 运行，模型缓存在 `~/.cache/spheribot/voice-endpointing`。两种后端：`silero_smart_turn` 同时看语义与静音（判断话是否说完），`silero_vad` 只看静音阈值（响应更快）。
+
+HTTP 接口：
+
+| 方法与路径 | 作用 |
+| --- | --- |
+| `GET /api/device/voice/settings` | 读取端点检测配置 |
+| `POST /api/device/voice/settings` | 修改配置，越界值直接拒绝 |
+| `GET /api/device/voice/status` | 返回 `endpoint` 运行状态（是否可用、后端、当前判定） |
+| `POST /api/device/voice/listen` | 手动触发一次收音，便于调试 |
+
+可调字段：`enabled`、`backend`、`vad_threshold`（0–1）、`vad_silence_ms`（100–3000）、`smart_turn_candidate_ms`（100–3000）、`long_silence_ms`（500–8000）、`pre_roll_ms`。
+
+```json
+{
+  "endpointing": {
+    "enabled": true,
+    "backend": "silero_smart_turn",
+    "vad_threshold": 0.5,
+    "vad_silence_ms": 600,
+    "smart_turn_candidate_ms": 300,
+    "long_silence_ms": 2000,
+    "pre_roll_ms": 200
+  }
+}
+```
 
 ## IoT 扩展
 
