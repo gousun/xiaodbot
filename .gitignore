@@ -7,7 +7,6 @@
 build/
 managed_components/
 *.egg-info/
-/小D控制台.exe
 *.orig
 *.rej
 *.bak
