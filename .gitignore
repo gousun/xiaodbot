@@ -43,7 +43,9 @@ sdkconfig.old
 /software/pc/.agent-bridge-*
 /software/pc/nul*
 
-# 3d/ and pcb/ are project design sources and are intentionally tracked.
+# 3d/ and pcb/: local design sources, intentionally kept out of the remote repo.
+/3d/
+/pcb/
 
 # Competition manual and reference PDFs stay local only.
 /document/
