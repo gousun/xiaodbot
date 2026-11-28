@@ -47,6 +47,9 @@ sdkconfig.old
 /3d/
 /pcb/
 
+# docs/: architecture diagrams and working notes stay local.
+/docs/
+
 # Competition manual and reference PDFs stay local only.
 /document/
 
